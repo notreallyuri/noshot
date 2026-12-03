@@ -773,7 +773,7 @@ fn paint_layout(
                 Item::Redo => tb.can_redo,
                 _ => true,
             };
-            paint_icon(canvas, *item, b, s, tb.color, enabled, style);
+            paint_icon(canvas, *item, b, s, tb.color, enabled, active, style);
         }
         if let Some((rect, text)) = &tb.tip {
             let b = to_box(*rect);
@@ -802,7 +802,9 @@ fn paint_layout(
             } else if over {
                 canvas.rounded_rect(b, small, style.hover);
             }
-            let ink = if primary || action.is_some() || over || down {
+            let ink = if primary {
+                style.on_accent
+            } else if action.is_some() || over || down {
                 style.text
             } else {
                 style.text_dim
@@ -814,6 +816,7 @@ fn paint_layout(
 
 /// A toolbar button's picture, drawn into its box `b` (physical px; `s` is
 /// the scale). `color` is the selected palette entry.
+#[allow(clippy::too_many_arguments)]
 fn paint_icon(
     canvas: &mut Canvas,
     item: Item,
@@ -821,13 +824,16 @@ fn paint_icon(
     s: f32,
     color: usize,
     enabled: bool,
+    active: bool,
     style: &Style,
 ) {
     let all = (0, 0, canvas.width, canvas.height);
     let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
     // icon coordinates: logical px from the centre
     let at = |x: f32, y: f32| (cx + x * s, cy + y * s);
-    let ink = if enabled {
+    let ink = if enabled && active {
+        style.on_accent
+    } else if enabled {
         style.text
     } else {
         style.text_dim.fade(0.55)

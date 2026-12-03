@@ -85,6 +85,7 @@ theme = ""                    # "noctalia" = follow Noctalia's active palette, o
 theme_mode = "dark"           # "dark" or "light": which half of the palette to use
 # Colours are "#rrggbb" or "#rrggbbaa".
 accent = "#0a84ff"            # active tool, the Copy button, pressed states
+on_accent = "#f5f5f7"          # text and icons on accent-filled buttons
 panel = "#1c1c20eb"           # label, toolbar, action bar, tooltips
 menu_opacity = 0.97          # background opacity of the recording menus' panels (replaces panel's alpha there)
 panel_border = "#ffffff24"    # thin line just inside a panel's edge

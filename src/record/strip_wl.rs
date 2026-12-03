@@ -118,10 +118,10 @@ pub(super) fn paint(
         ix,
         iy,
         strip::PLAY as f32 * s,
-        Color::WHITE,
+        style.on_accent,
     );
     let tb = bx(&l.resume.text);
-    ink.text_at(canvas, tb, "Resume", base_px, tb.x, Color::WHITE);
+    ink.text_at(canvas, tb, "Resume", base_px, tb.x, style.on_accent);
 
     // the toggles; crossed icons when off, dead (dim) without live routing
     for (target, which, rect) in [

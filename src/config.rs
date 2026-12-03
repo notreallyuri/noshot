@@ -320,6 +320,8 @@ pub struct Style {
     pub theme_mode: String,
     /// Active tool, the default button, pressed states.
     pub accent: Color,
+    /// Text and icons drawn on accent-filled buttons.
+    pub on_accent: Color,
     /// Background of the label, toolbar, action bar and tooltips.
     pub panel: Color,
     /// Thin line just inside a panel's edge.
@@ -358,6 +360,7 @@ impl Default for Style {
             theme: String::new(),
             theme_mode: "dark".into(),
             accent: Color(10, 132, 255, 255),
+            on_accent: Color(245, 245, 247, 255),
             panel: Color(28, 28, 32, 235),
             panel_border: Color(255, 255, 255, 36),
             text: Color(245, 245, 247, 255),
@@ -424,6 +427,7 @@ impl Style {
 #[derive(Debug, Default, PartialEq, Clone, Copy)]
 pub struct ThemeColors {
     pub accent: Option<Color>,
+    pub on_accent: Option<Color>,
     pub panel: Option<Color>,
     pub panel_border: Option<Color>,
     pub text: Option<Color>,
@@ -485,6 +489,7 @@ pub fn palette_colors(json: &str, mode: &str) -> Result<ThemeColors> {
     };
     Ok(ThemeColors {
         accent: get("primary", None),
+        on_accent: get("on_primary", None),
         panel: get("surface", None),
         panel_border: get("outline_variant", Some(0x80)),
         text: get("on_surface", None),
@@ -505,6 +510,7 @@ impl Style {
             }
         };
         set(&mut self.accent, "accent", t.accent);
+        set(&mut self.on_accent, "on_accent", t.on_accent);
         set(&mut self.panel, "panel", t.panel);
         set(&mut self.panel_border, "panel_border", t.panel_border);
         set(&mut self.text, "text", t.text);
@@ -645,12 +651,13 @@ pub fn expand(path: &str) -> PathBuf {
 mod tests {
     use super::*;
 
-    const PAL: &str = r##"{"version":2,"dark":{"primary":"#9B8BC1","secondary":"#7866A3","error":"#B87A87","surface":"#15131B","on_surface":"#BFB3DB","on_surface_variant":"#CCCCCC","outline_variant":"#463D5C","extra":1},"light":{"primary":"#112233"}}"##;
+    const PAL: &str = r##"{"version":2,"dark":{"primary":"#9B8BC1","on_primary":"#15131B","secondary":"#7866A3","error":"#B87A87","surface":"#15131B","on_surface":"#BFB3DB","on_surface_variant":"#CCCCCC","outline_variant":"#463D5C","extra":1},"light":{"primary":"#112233"}}"##;
 
     #[test]
     fn theme_mapping_and_alpha() {
         let t = palette_colors(PAL, "dark").unwrap();
         assert_eq!(t.accent, Some(Color(0x9B, 0x8B, 0xC1, 255)));
+        assert_eq!(t.on_accent, Some(Color(0x15, 0x13, 0x1B, 255)));
         assert_eq!(t.panel, Some(Color(0x15, 0x13, 0x1B, 255)));
         assert_eq!(t.panel_border, Some(Color(0x46, 0x3D, 0x5C, 0x80)));
         assert_eq!(t.text, Some(Color(0xBF, 0xB3, 0xDB, 255)));
@@ -682,6 +689,21 @@ mod tests {
         s.apply_theme(&t, &["accent".to_string()]);
         assert_eq!(s.accent, Color(1, 2, 3, 255));
         assert_eq!(s.panel, Color(0x15, 0x13, 0x1B, 255));
+    }
+
+    #[test]
+    fn on_accent_explicit_beats_theme_and_default_unchanged() {
+        let t = palette_colors(PAL, "dark").unwrap();
+        let mut s = Style {
+            on_accent: Color(9, 9, 9, 255),
+            ..Style::default()
+        };
+        s.apply_theme(&t, &["on_accent".to_string()]);
+        assert_eq!(s.on_accent, Color(9, 9, 9, 255));
+        let mut s = Style::default();
+        s.apply_theme(&t, &[]);
+        assert_eq!(s.on_accent, Color(0x15, 0x13, 0x1B, 255));
+        assert_eq!(Style::default().on_accent, Style::default().text);
     }
 
     #[test]
