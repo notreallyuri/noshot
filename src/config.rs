@@ -157,6 +157,8 @@ pub struct Style {
     pub font_size: f32,
     /// Soft drop shadows under panels.
     pub shadow: bool,
+    /// Draw the resize circles on the selection's corners and edges.
+    pub handles: bool,
 }
 
 impl Default for Style {
@@ -174,6 +176,7 @@ impl Default for Style {
             font: "sans-serif:weight=medium".into(),
             font_size: 13.0,
             shadow: true,
+            handles: false,
         }
     }
 }

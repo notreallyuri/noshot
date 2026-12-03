@@ -562,7 +562,7 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
         ring(canvas, t, hair, Color(0, 0, 0, 70));
     }
 
-    if layout.handles {
+    if layout.handles && style.handles {
         let r = ui::HANDLE_R as f32 * s;
         for handle in Handle::ALL {
             let (hx, hy) = handle.point(sel);
