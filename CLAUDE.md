@@ -40,7 +40,8 @@ them. This binary is now the only `noshot` on `$PATH`.
     Runs on a calloop event loop (Wayland queue = one source); SCTK's
     `get_keyboard_with_repeat` timer repeats held arrow keys.
   - `paint.rs` — software drawing onto the B,G,R,A frame (rounded boxes,
-    circles, thick lines, triangles, pixelate, fontdue text). Font comes from `fc-match sans-serif`.
+    circles, thick lines, triangles, pixelate, outlines, soft shadows, fontdue text).
+    `Color` parses `#rrggbb[aa]`. Font comes from `fc-match` with the `[style] font` pattern.
   - `search.rs` — reverse image search (`region --search`, the Search button,
     `Ctrl+F`): uploads the PNG (annotations included) with `ureq` (rustls, no
     curl) as a hand-built multipart body to `[search].hosts` in order until one
@@ -48,8 +49,6 @@ them. This binary is now the only `noshot` on `$PATH`.
     (empty = xdg-open; detached), and copies the image URL as text through
     the same clipboard helper (`__serve-clipboard <mime>`). It neither saves
     nor copies the PNG. The capture goes to a public host: say so in docs.
-    circles, thick lines, triangles, pixelate, outlines, soft shadows, fontdue text).
-    `Color` parses `#rrggbb[aa]`. Font comes from `fc-match` with the `[style] font` pattern.
   - `ocr.rs` — text recognition (`region --ocr`, the Text button, `Ctrl+T`):
     PaddleOCR PP-OCRv5 (DB detector + *Latin* CTC recognizer, so Portuguese
     accents work) run by pure-Rust `rten`; the pipeline around the models
@@ -58,7 +57,7 @@ them. This binary is now the only `noshot` on `$PATH`.
     the clipboard via `output::copy_text`. Models are downloaded on first use
     (see Library notes).
   - `record/` — screen recording (`record`, `record-menu`, `record-stop`, `record-pause`, `status`), engine
-    gpu-screen-recorder (gsr). `mod.rs`: commands, `Spec` (noshot's job
+    gpu-screen-recorder (gsr; see `docs/recording.md`). `mod.rs`: commands, `Spec` (noshot's job
     description), `Engine` trait, state file, status JSON; `gsr.rs`: command
     line, detached spawn, IPC client (`-ipc` socket). No daemon: gsr is the
     long-running process, each `noshot record…` call is a short client. State
@@ -81,6 +80,63 @@ them. This binary is now the only `noshot` on `$PATH`.
     Resumed (`--no-notify` silences; the replay buffer can't pause). `status` `elapsed` stays
     wall time since `start` (as in Lua: it keeps counting while paused). Stopping while paused
     works directly (checked), no resume needed.
+    **Hub menu:** A plain `noshot record`
+    (no target or option flag, `[record] menu = true`) first opens the Hub options menu
+    (header + close, icon toggles for audio/mic/cursor, a big red record button, value chips
+    for auto-stop/fps/quality that open a list, key-hint line):
+    `menu.rs` is its pure logic (values, layout, hit-testing, keys, Tab/arrow focus ring,
+    chip lists, hover/focus names in the footer in place of the key hints; unit-tested; change interactions there first), `menu_wl.rs` its
+    layer-shell surface (own small SCTK `App`, separate from `wayland.rs` because it needs
+    no screencopy; painted with `paint.rs`, `icons.rs` vector icons and `[style]` incl.
+    `record` red, on a `Canvas { translucent: true }`, premultiplied ARGB). The surface is
+    sized once for the panel plus the tallest chip list; a click outside the open list
+    closes it. Keys: Enter record (or activate the focused control), Esc closes a list /
+    cancels, A/M/C toggle audio/mic/cursor, D/F/Q step duration/fps/quality (letters ignore
+    Ctrl/Alt/Super), Tab/Shift+Tab/arrows move the focus ring (shown after the first), Space activates.
+    Choices go onto a copy of `[record]`; cancel exits 1 quietly. The menu is closed and
+    the connection dropped before gsr starts. `--duration` / `[record] duration` auto-stop
+    through the `__record-timer` helper, counted in *recorded* time (see Clock file).
+    **Live strip:** `noshot record-menu`: no recording -> exactly `record` (Hub, then start); recording -> the
+    **live strip** (`strip.rs` pure logic like `menu.rs`, `strip_wl.rs` painting + entry; the
+    surface/`App` is `menu_wl.rs`'s, generalised over `Panel::{Hub, Strip}`; `Ink` shares text
+    and key-cap painting). Opening pauses (`set_paused`, unless already paused); Enter/Resume
+    resumes, Esc/close restores the earlier state, P stays paused, S/Stop & save stops (normal
+    stop path), M/A toggle mic/desktop at once (mute via `audio::set_mute` in the `after`
+    hook of `menu_wl::show`, written to the clock file; a refused mute is un-shown), D opens
+    the auto-stop list (Off / +30s / +1m / +5m added to the remaining time, or from now if Off;
+    D steps within it). The new `stop_after` is written when the strip closes and a
+    `__record-timer` is spawned if none runs (`timer_running` scans `/proc`). Toggles are dim
+    and dead when `audio.live` is false. The panel is vertically centred in a surface that has
+    room below for the list and a hover/focus hint pill; no footer.
+    **Region recording** (`--region`, `region.rs` = pure geometry): a target flag like `--focused`
+    (skips the Hub; conflicts with `--pick/--window/--focused/--output`; record-only). No value:
+    `ui::Mode::Record` of the same `Editor` (select/move/resize/nudge/snap, Enter or double-click =
+    Record, Esc = Cancel; no toolbar, tools, copy/save/search/text keys; bar `Record · Cancel`,
+    Record filled with `[style] record`, ink `on_accent`), shown by `record::pick_region`
+    (screenshot lock held while up, overlay and connection gone before gsr starts). A value
+    (`--region=WxH+X+Y` or slurp's `"X,Y WxH"`) skips the overlay and must lie inside one monitor
+    (error otherwise); an overlay selection spanning monitors is cut to the monitor it covers
+    most (gsr records one monitor). Sizes are rounded down to even. gsr gets
+    `-w region -region WxH+X+Y` (logical coordinates, negative offsets as `+-900`).
+    **Audio routing** (`audio.rs`, always): gsr can't change sources mid-recording, so every
+    start runs `pactl load-module module-null-sink sink_name=noshot_rec` plus two
+    `module-loopback`s into it (mic = default source, desktop = default sink's monitor;
+    `latency_msec=30`, `*_dont_move`), and gsr records `device:noshot_rec.monitor` (one track,
+    silent if both are muted). Mute = `set-sink-input-mute` on the loopback's sink-input, found
+    by `Owner Module` in `pactl list sink-inputs` (the short list has no owner); `set_mute`
+    reads the state back because a just-created stream forgets an early mute. The null sink
+    is never the default sink (checked). Modules are unloaded after gsr exited (stop, stale
+    cleanup, failed/cancelled start) and leftovers by name first on every start. No pactl or an
+    unroutable name (`app:`) -> gsr gets the devices directly, `audio.live=false`, strip toggles
+    dead, one notice. Parsing and command lines are pure and unit-tested; real pactl only in
+    the ignored `routing_real` test.
+    **Clock file** `$XDG_RUNTIME_DIR/noshot-record.json` (`clock.rs`, noshot-only, atomic
+    writes; the state file gets no new keys): `{"paused_total", "paused_since"|null,
+    "stop_after"|null, "audio"|null}`, seconds as floats, epoch for `paused_since`.
+    `Clock::active_secs` is the recorded time; a missing file means nothing paused, no
+    auto-stop. Removed with the state file (stop, stale cleanup). The saved notification shows
+    recorded time. `audio` = `{live, sink_module, mic_module, desktop_module, mic, desktop}`:
+    the PipeWire routing above and what is audible now.
     **Replay** (`replay`, `replay-save`): same gsr, state file, lock, socket, SignalGuard and
     orphan adoption as a recording (`adopt::state_from_args` already reads `-r` as `replay`).
     `replay` toggles: gsr `-r secs -replay-storage ram|disk -c mp4 -o <dir>` (`-o` is the
@@ -99,25 +155,6 @@ them. This binary is now the only `noshot` on `$PATH`.
     runs, `replay` while recording runs, `replay-save` with a recording or nothing running,
     `record-pause` / `record-menu` on a replay all refuse. `record-stop` stops a replay too
     (notifies "Replay buffer stopped"; nothing is saved by stopping).
-    **Clock file** `$XDG_RUNTIME_DIR/noshot-record.json` (`clock.rs`, noshot-only, atomic
-    writes; the state file gets no new keys): `{"paused_total", "paused_since"|null,
-    "stop_after"|null, "audio"|null}`, seconds as floats, epoch for `paused_since`.
-    `Clock::active_secs` is the recorded time; a missing file means nothing paused, no
-    auto-stop. Removed with the state file (stop, stale cleanup). The saved notification shows
-    recorded time. `audio` = `{live, sink_module, mic_module, desktop_module, mic, desktop}`:
-    the PipeWire routing below and what is audible now.
-    **Audio routing** (`audio.rs`, always): gsr can't change sources mid-recording, so every
-    start runs `pactl load-module module-null-sink sink_name=noshot_rec` plus two
-    `module-loopback`s into it (mic = default source, desktop = default sink's monitor;
-    `latency_msec=30`, `*_dont_move`), and gsr records `device:noshot_rec.monitor` (one track,
-    silent if both are muted). Mute = `set-sink-input-mute` on the loopback's sink-input, found
-    by `Owner Module` in `pactl list sink-inputs` (the short list has no owner); `set_mute`
-    reads the state back because a just-created stream forgets an early mute. The null sink
-    is never the default sink (checked). Modules are unloaded after gsr exited (stop, stale
-    cleanup, failed/cancelled start) and leftovers by name first on every start. No pactl or an
-    unroutable name (`app:`) -> gsr gets the devices directly, `audio.live=false`, strip toggles
-    dead, one notice. Parsing and command lines are pure and unit-tested; real pactl only in
-    the ignored `routing_real` test.
     **Replay overrides:** optional `[record] replay_{fps,quality,codec,audio_codec,cursor,audio,mic,audio_device,mic_device}` (`Option`, unset = inherit) resolved by `Record::for_replay`; flags beat them.
     **Replay clips** (`replay.rs`): `[record] replay_buffer_dir` (disk storage only) is gsr's
     `-o`, since gsr keeps its `gsr-replay-<time>.gsr` buffer folder in the `-o` dir; the state
@@ -125,47 +162,8 @@ them. This binary is now the only `noshot` on `$PATH`.
     `name_format` + `unique_path` (also with no buffer dir), rename or copy+fsync+delete; on
     failure the clip stays put with a warning. `replay` start deletes leftover
     `gsr-replay*.gsr` directories (exact match) in the buffer dir.
-    `[record]` config; record-only flags are rejected with screenshot modes
+    **Flags:** `[record]` config; record-only flags are rejected with screenshot modes
     and vice versa (`main::misplaced_flags`).
-  - `record/` — screen recording through gpu-screen-recorder (`docs/recording.md`).
-    `mod.rs` commands/state file/auto-stop, `gsr.rs` the engine. A plain `noshot record`
-    (no target or option flag, `[record] menu = true`) first opens the Hub options menu
-    (header + close, icon toggles for audio/mic/cursor, a big red record button, value chips
-    for auto-stop/fps/quality that open a list, key-hint line):
-    `menu.rs` is its pure logic (values, layout, hit-testing, keys, Tab/arrow focus ring,
-    chip lists, hover/focus names in the footer in place of the key hints; unit-tested; change interactions there first), `menu_wl.rs` its
-    layer-shell surface (own small SCTK `App`, separate from `wayland.rs` because it needs
-    no screencopy; painted with `paint.rs`, `icons.rs` vector icons and `[style]` incl.
-    `record` red, on a `Canvas { translucent: true }`, premultiplied ARGB). The surface is
-    sized once for the panel plus the tallest chip list; a click outside the open list
-    closes it. Keys: Enter record (or activate the focused control), Esc closes a list /
-    cancels, A/M/C toggle audio/mic/cursor, D/F/Q step duration/fps/quality (letters ignore
-    Ctrl/Alt/Super), Tab/Shift+Tab/arrows move the focus ring (shown after the first), Space activates.
-    `noshot record-menu`: no recording -> exactly `record` (Hub, then start); recording -> the
-    **live strip** (`strip.rs` pure logic like `menu.rs`, `strip_wl.rs` painting + entry; the
-    surface/`App` is `menu_wl.rs`'s, generalised over `Panel::{Hub, Strip}`; `Ink` shares text
-    and key-cap painting). Opening pauses (`set_paused`, unless already paused); Enter/Resume
-    resumes, Esc/close restores the earlier state, P stays paused, S/Stop & save stops (normal
-    stop path), M/A toggle mic/desktop at once (mute via `audio::set_mute` in the `after`
-    hook of `menu_wl::show`, written to the clock file; a refused mute is un-shown), D opens
-    the auto-stop list (Off / +30s / +1m / +5m added to the remaining time, or from now if Off;
-    D steps within it). The new `stop_after` is written when the strip closes and a
-    `__record-timer` is spawned if none runs (`timer_running` scans `/proc`). Toggles are dim
-    and dead when `audio.live` is false. The panel is vertically centred in a surface that has
-    room below for the list and a hover/focus hint pill; no footer.
-    Choices go onto a copy of `[record]`; cancel exits 1 quietly. The menu is closed and
-    the connection dropped before gsr starts. `--duration` / `[record] duration` auto-stop
-    through the `__record-timer` helper, counted in *recorded* time (see Clock file).
-    **Region recording** (`--region`, `region.rs` = pure geometry): a target flag like `--focused`
-    (skips the Hub; conflicts with `--pick/--window/--focused/--output`; record-only). No value:
-    `ui::Mode::Record` of the same `Editor` (select/move/resize/nudge/snap, Enter or double-click =
-    Record, Esc = Cancel; no toolbar, tools, copy/save/search/text keys; bar `Record · Cancel`,
-    Record filled with `[style] record`, ink `on_accent`), shown by `record::pick_region`
-    (screenshot lock held while up, overlay and connection gone before gsr starts). A value
-    (`--region=WxH+X+Y` or slurp's `"X,Y WxH"`) skips the overlay and must lie inside one monitor
-    (error otherwise); an overlay selection spanning monitors is cut to the monitor it covers
-    most (gsr records one monitor). Sizes are rounded down to even. gsr gets
-    `-w region -region WxH+X+Y` (logical coordinates, negative offsets as `+-900`).
   - `output.rs` — save, save-as dialog, clipboard, notifications.
   - `hyprland.rs` — IPC socket queries. `windows()` lists the snap targets,
     topmost first. Hyprland's `visible` flag is true even on hidden
@@ -188,7 +186,7 @@ them. This binary is now the only `noshot` on `$PATH`.
     `active_secs >= stop_after` (paused time doesn't count), keep waiting, or exit quietly if
     the recording is gone/replaced (`record::same_recording`: same pid and start) or
     `stop_after` is null. The limit is not an argument: anything that rewrites `stop_after`
-    in the clock file (a future live strip) changes or cancels the auto-stop. The stop re-checks
+    in the clock file (the live strip does this) changes or cancels the auto-stop. The stop re-checks
     the decision under the record lock.
   - `__notify-saved` — shows the "saved" notification and handles
     Open / Show in folder / Delete; self-exits after 10 min.
