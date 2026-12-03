@@ -24,11 +24,17 @@ everything the Lua script does today, so the Lua script can be dropped.
   internal interface so it could be replaced later.
 - **Default output: H.264 in MP4** (plays everywhere). HEVC and AV1 are
   config options.
-- **Windows and picked screens go through the desktop portal** (gsr
-  `-w portal`): the portal's picker chooses the window or screen, and window
-  recordings follow the window when it moves or gets covered. Monitors given
-  by name (`--output`, or the focused one by default) stay direct, with no
-  dialog; regions are picked in noshot's own overlay.
+- **`record` shows the desktop portal's picker by default** (gsr
+  `-w portal`): it chooses a screen or a window, and window recordings follow
+  the window when it moves or gets covered. Recording is deliberate and the
+  focused monitor isn't always the one meant, so one click is worth it.
+  Direct, dialog-free paths stay: `--focused`, `--output DP-1`, and
+  `[record] target = "focused"` to make that the default. Regions are picked
+  in noshot's own overlay.
+- **`replay` stays direct by default** (the focused monitor): the buffer is
+  armed and forgotten, often at login, so a dialog every time defeats it.
+  `[record] replay_target` can name a monitor, or be `"pick"` (best with
+  `portal_restore`, so the picker appears once).
 - **Full parity, in phases.** Each phase is usable on its own. Until the last
   phase, the Lua script keeps doing whatever isn't ported yet.
 
@@ -98,14 +104,20 @@ everything the Lua script does today, so the Lua script can be dropped.
   (or similar); `spec` is noshot's own description of the job (target, fps,
   quality, codec, audio sources, cursor, replay length, output path).
 - **Targets:**
-  - monitor: by name (`--output`), default the focused one (`hyprland::focused_monitor`);
+  - default for `record`: the portal picker (see below), from
+    `[record] target = "pick"`; `"focused"` switches the default to direct.
+  - monitor: by name (`--output`), or the focused one (`--focused`,
+    `hyprland::focused_monitor`); no dialog.
+  - replay: `[record] replay_target` = `"focused"` (default), a monitor name,
+    or `"pick"`.
   - region: picked in noshot's own overlay (a recording variant of the
     editor: selection only, bar `Record · Cancel`, window snapping included),
     passed as `-region`. Check how gsr interprets region coordinates on
     scaled monitors (logical vs physical) and convert.
-  - window, and a screen chosen interactively (`--window`, `--pick`): `-w
-    portal`, so the portal's picker (Hyprland's xdg-desktop-portal-hyprland)
-    chooses; the recording follows the window. Show the picker every time by
+  - picker (the `record` default, also `--pick`, and `--window`, which is the
+    same picker): `-w portal`, so the portal's picker (Hyprland's
+    xdg-desktop-portal-hyprland) chooses a screen or window; a window
+    recording follows the window. Show the picker every time by
     default (`-restore-portal-session no`), because a restored session would
     silently reuse the previous window; `[record] portal_restore = false`
     makes restoring an option. Cancelling the picker is a cancel, not an
@@ -118,7 +130,8 @@ everything the Lua script does today, so the Lua script can be dropped.
   `quality` (`very_high`), `audio_codec` (`aac`), `cursor` (true), `audio` /
   `mic` defaults (false), `audio_device` (`default_output`), `mic_device`
   (`default_input`), `replay_seconds` (30), `replay_storage` (`ram`), and
-  `portal_restore` (false), `binary` (`gpu-screen-recorder`). Keep `noshot.example.toml ==
+  `target` (`pick`), `replay_target` (`focused`), `portal_restore` (false),
+  `binary` (`gpu-screen-recorder`). Keep `noshot.example.toml ==
   Config::default()`. Validate names against gsr's lists where cheap.
 
 ## Phases
@@ -127,15 +140,16 @@ Each phase: Sonnet agent(s) in worktrees (the user's standing rule: Sonnet
 writes the code; the main session plans, reviews, merges), tests + clippy
 clean, merged to `main` before the next one starts.
 
-1. **Monitor recording.** `record` (toggle), `record-stop`, `status`,
-   `--output`, `--audio`, `--mic`, `--no-cursor`, fps/quality/codec flags,
+1. **Recording screens and windows.** `record` (toggle) with the portal
+   picker as default, `--pick` / `--window`, `--focused`, `--output`,
+   `record-stop`, `status`, `--audio`, `--mic`, `--no-cursor`, fps/quality/codec flags,
    `[record]` config, state file, socket control, saved notification, failure
    reporting. Unit-test the gsr command line and the IPC messages (against a
    fake socket); one short real recording, checked with ffprobe.
-2. **Region, window/screen picking, pause.** The overlay's recording variant
-   for regions, `--window` / `--pick` through the portal, `record-pause`
-   (`set-paused`, state file `paused`).
-3. **Replay.** `replay` (toggle; `-r`, `-ro`, `-replay-storage`),
+2. **Region and pause.** The overlay's recording variant for regions
+   (`--region`), `record-pause` (`set-paused`, state file `paused`).
+3. **Replay.** `replay` (toggle; `-r`, `-ro`, `-replay-storage`; target from
+   `replay_target`, focused monitor by default),
    `replay-save` (`--seconds` via the socket), notifications with the saved
    clip.
 4. **Switch over.** Point the record/replay keybinds at this binary, update
