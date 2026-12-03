@@ -298,6 +298,9 @@ pub struct Style {
     pub selection_border: Color,
     /// How dark everything outside the selection gets, 0 (not at all) to 1 (black).
     pub dim: f32,
+    /// Background opacity of the recording menus' panels (Hub, strip, lists,
+    /// hint pill), 0 to 1. Replaces the alpha of `panel` for those surfaces.
+    pub menu_opacity: f32,
     /// Corner radius of panels, in logical px.
     pub radius: f32,
     /// A fontconfig pattern, passed to `fc-match`.
@@ -323,6 +326,7 @@ impl Default for Style {
             hover: Color(255, 255, 255, 30),
             selection_border: Color(255, 255, 255, 255),
             dim: 0.4,
+            menu_opacity: 0.97,
             radius: 10.0,
             font: "sans-serif:weight=medium".into(),
             font_size: 13.0,
@@ -334,8 +338,20 @@ impl Default for Style {
 }
 
 impl Style {
+    /// The style for the recording menus: `panel` with its alpha replaced by `menu_opacity`.
+    pub fn for_menus(&self) -> Style {
+        let mut s = self.clone();
+        s.panel.3 = (self.menu_opacity * 255.0).round().clamp(0.0, 255.0) as u8;
+        s
+    }
+
     fn validate(&self) -> Result<()> {
         anyhow::ensure!((0.0..=1.0).contains(&self.dim), "style.dim must be between 0 and 1, not {}", self.dim);
+        anyhow::ensure!(
+            (0.0..=1.0).contains(&self.menu_opacity),
+            "style.menu_opacity must be between 0 and 1, not {}",
+            self.menu_opacity
+        );
         anyhow::ensure!((0.0..=40.0).contains(&self.radius), "style.radius must be between 0 and 40, not {}", self.radius);
         anyhow::ensure!(
             (6.0..=48.0).contains(&self.font_size),
@@ -419,7 +435,10 @@ mod tests {
         let e = toml::from_str::<Config>("[style]\naccent = \"red\"\n").unwrap_err().to_string();
         assert!(e.contains("#rrggbb"), "{e}");
         assert!(Style { dim: 2.0, ..Style::default() }.validate().is_err());
+        assert!(Style { menu_opacity: 1.5, ..Style::default() }.validate().is_err());
         assert!(Style::default().validate().is_ok());
+        assert_eq!(Style::default().for_menus().panel, Color(28, 28, 32, 247));
+        assert_eq!(Style { menu_opacity: 0.5, ..Style::default() }.for_menus().panel.3, 128);
     }
 
     #[test]

@@ -221,7 +221,8 @@ mod preview {
         let style = match std::env::var("NOSHOT_PREVIEW_STYLE") {
             Ok(path) => crate::config::load(Some(std::path::Path::new(&path))).unwrap().style,
             Err(_) => Style::default(),
-        };
+        }
+        .for_menus();
         let font = Font::load(&style.font, style.font_size);
         let base_px = font.as_ref().map_or(style.font_size, |f| f.size) as f64;
         let measure = |s: &str, px: f64| font.as_ref().map_or(s.len() as f64 * 7.0, |f| f.measure(s, px as f32) as f64);

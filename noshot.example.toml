@@ -84,6 +84,7 @@ duration = 0              # stop by itself after this many seconds, 0 = never (-
 # Colours are "#rrggbb" or "#rrggbbaa".
 accent = "#0a84ff"            # active tool, the Copy button, pressed states
 panel = "#1c1c20eb"           # label, toolbar, action bar, tooltips
+menu_opacity = 0.97          # background opacity of the recording menus' panels (replaces panel's alpha there)
 panel_border = "#ffffff24"    # thin line just inside a panel's edge
 text = "#f5f5f7"
 text_dim = "#f5f5f796"        # Cancel, disabled icons

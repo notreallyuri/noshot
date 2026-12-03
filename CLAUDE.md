@@ -141,7 +141,7 @@ records and forwards its screenshot modes here.
     namespace for this tool family; `~/.config/noshot` is a symlink to the old
     Lua script). `noshot.example.toml` must parse to `Config::default()` — a
     test enforces it, and `--default-config` prints it.
-    `[style]` (colours, radius, font, shadow, handles, dim) is passed to `Session::select`
+    `[style]` (colours, radius, font, shadow, handles, dim; `menu_opacity` replaces `panel`'s alpha for the recording menus only, via `Style::for_menus`) is passed to `Session::select`
     and used by `paint_layout`; no hard-coded colours in wayland.rs.
 - **Detached helpers** (hidden subcommands, re-exec of `current_exe`, own
   process group):

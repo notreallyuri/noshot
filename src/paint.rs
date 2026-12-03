@@ -352,6 +352,19 @@ mod tests {
     }
 
     #[test]
+    fn panel_colour_on_cleared_translucent_canvas_is_premultiplied() {
+        let mut data = vec![0u8; 4];
+        let mut c = Canvas { data: &mut data, width: 1, height: 1, translucent: true };
+        c.fill((0, 0, 1, 1), Color(28, 28, 32, 0xeb));
+        // B, G, R scaled by 235/255, alpha kept: ~92% opaque on screen
+        assert_eq!(data, [29, 26, 26, 0xeb]);
+        // an opaque layer on top replaces it
+        let mut c = Canvas { data: &mut data, width: 1, height: 1, translucent: true };
+        c.fill((0, 0, 1, 1), Color(28, 28, 32, 255));
+        assert_eq!(data, [32, 28, 28, 255]);
+    }
+
+    #[test]
     fn shadow_fades_out() {
         let mut data = vec![255u8; 60 * 60 * 4];
         let mut c = Canvas { data: &mut data, width: 60, height: 60, translucent: false };
