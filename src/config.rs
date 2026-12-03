@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::paint::Color;
+
 /// Shipped as documentation and printed by `--default-config`.
 pub const EXAMPLE: &str = include_str!("../noshot.example.toml");
 
@@ -17,6 +19,7 @@ pub struct Config {
     pub notify: Notify,
     pub region: Region,
     pub capture: Capture,
+    pub style: Style,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -81,6 +84,67 @@ pub struct Capture {
     pub cursor: bool,
 }
 
+/// How the overlay looks. Colours are `"#rrggbb"` or `"#rrggbbaa"`.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Style {
+    /// Active tool, the default button, pressed states.
+    pub accent: Color,
+    /// Background of the label, toolbar, action bar and tooltips.
+    pub panel: Color,
+    /// Thin line just inside a panel's edge.
+    pub panel_border: Color,
+    pub text: Color,
+    /// Secondary text and disabled icons.
+    pub text_dim: Color,
+    /// Highlight of the button under the pointer.
+    pub hover: Color,
+    /// Outline of the selection.
+    pub selection_border: Color,
+    /// How dark everything outside the selection gets, 0 (not at all) to 1 (black).
+    pub dim: f32,
+    /// Corner radius of panels, in logical px.
+    pub radius: f32,
+    /// A fontconfig pattern, passed to `fc-match`.
+    pub font: String,
+    /// In logical px.
+    pub font_size: f32,
+    /// Soft drop shadows under panels.
+    pub shadow: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            accent: Color(10, 132, 255, 255),
+            panel: Color(28, 28, 32, 235),
+            panel_border: Color(255, 255, 255, 36),
+            text: Color(245, 245, 247, 255),
+            text_dim: Color(245, 245, 247, 150),
+            hover: Color(255, 255, 255, 30),
+            selection_border: Color(255, 255, 255, 255),
+            dim: 0.4,
+            radius: 10.0,
+            font: "sans-serif:weight=medium".into(),
+            font_size: 13.0,
+            shadow: true,
+        }
+    }
+}
+
+impl Style {
+    fn validate(&self) -> Result<()> {
+        anyhow::ensure!((0.0..=1.0).contains(&self.dim), "style.dim must be between 0 and 1, not {}", self.dim);
+        anyhow::ensure!((0.0..=40.0).contains(&self.radius), "style.radius must be between 0 and 40, not {}", self.radius);
+        anyhow::ensure!(
+            (6.0..=48.0).contains(&self.font_size),
+            "style.font_size must be between 6 and 48, not {}",
+            self.font_size
+        );
+        Ok(())
+    }
+}
+
 impl Default for Actions {
     fn default() -> Self {
         Self { default: vec![Act::Copy, Act::Save] }
@@ -116,7 +180,11 @@ pub fn load(path: Option<&Path>) -> Result<Config> {
         return Ok(Config::default());
     };
     match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).with_context(|| format!("reading {}", path.display())),
+        Ok(text) => {
+            let cfg: Config = toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+            cfg.style.validate().with_context(|| format!("reading {}", path.display()))?;
+            Ok(cfg)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => Ok(Config::default()),
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
@@ -138,6 +206,18 @@ mod tests {
     fn example_matches_defaults() {
         // the shipped example documents the defaults, so it must parse to them
         assert_eq!(toml::from_str::<Config>(EXAMPLE).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn style_overrides_and_errors() {
+        let c: Config = toml::from_str("[style]\naccent = \"#ff0000\"\nshadow = false\n").unwrap();
+        assert_eq!(c.style.accent, Color(255, 0, 0, 255));
+        assert!(!c.style.shadow);
+        assert_eq!(c.style.radius, Style::default().radius);
+        let e = toml::from_str::<Config>("[style]\naccent = \"red\"\n").unwrap_err().to_string();
+        assert!(e.contains("#rrggbb"), "{e}");
+        assert!(Style { dim: 2.0, ..Style::default() }.validate().is_err());
+        assert!(Style::default().validate().is_ok());
     }
 
     #[test]

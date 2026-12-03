@@ -53,23 +53,17 @@ use smithay_client_toolkit::{
 
 use crate::draw::{self, Stroke, Tool};
 use crate::image::{Image, Rect, Shot};
+use crate::config::Style;
 use crate::paint::{Box2, Canvas, Color, Font};
 use crate::ui::{self, Action, Cursor, Editor, Handle, Item, Key, Layout, Mods, Outcome, RectF};
 
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
-/// How much of the original brightness is left outside the selection.
-const DIM: u16 = 150; // out of 256
-
-const PANEL: Color = Color(22, 22, 26, 225);
-/// thin light rim so panels still read against dark windows
-const PANEL_RIM: Color = Color(255, 255, 255, 40);
-const HOVER: Color = Color(255, 255, 255, 38);
-const PRESSED: Color = Color(255, 255, 255, 70);
-/// the drawing tool in use
-const ACTIVE: Color = Color(10, 132, 255, 200);
-const HANDLE_RING: Color = Color(0, 0, 0, 150);
+/// Brightness left outside the selection, out of 256.
+fn brightness(style: &Style) -> u16 {
+    ((1.0 - style.dim) * 256.0).round().clamp(0.0, 256.0) as u16
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Offer {
@@ -141,6 +135,7 @@ pub struct App {
     cursor: Option<Cursor>,
     mods: Mods,
     font: Option<Font>,
+    style: Style,
     editor: Option<Editor>,
     /// area the last drawn layout covered, so whatever it left gets redrawn too
     drawn: Option<Rect>,
@@ -203,6 +198,7 @@ impl Session {
             cursor: None,
             mods: Mods::default(),
             font: None,
+            style: Style::default(),
             editor: None,
             drawn: None,
         };
@@ -276,10 +272,11 @@ impl Session {
     /// with it. `None` when they cancel. With `instant`, letting go of the
     /// first drag finishes straight away. `windows` (topmost first) are what a
     /// click snaps to.
-    pub fn select(&mut self, windows: Vec<Rect>, instant: bool) -> Result<Option<(Rect, Action, Vec<Stroke>)>> {
+    pub fn select(&mut self, windows: Vec<Rect>, instant: bool, style: &Style) -> Result<Option<(Rect, Action, Vec<Stroke>)>> {
         let qh = self.app.qh.clone();
         let app = &mut self.app;
-        app.font = Font::system();
+        app.font = Font::load(&style.font, style.font_size);
+        app.style = style.clone();
         app.editor = Some(Editor::new(
             app.shots.iter().map(|s| ui::Monitor { rect: s.logical, scale: s.scale() }).collect(),
             windows,
@@ -304,10 +301,11 @@ impl Session {
 
             let viewport = app.viewporter.as_ref().map(|v| v.get_viewport(layer.wl_surface(), &qh, Global));
 
+            let keep = brightness(style);
             let mut dimmed = shot.image.data.clone();
             for px in dimmed.as_chunks_mut::<4>().0 {
                 for c in &mut px[..3] {
-                    *c = ((*c as u16 * DIM) >> 8) as u8;
+                    *c = ((*c as u16 * keep) >> 8) as u8;
                 }
                 px[3] = 255;
             }
@@ -475,7 +473,7 @@ impl App {
         let (buffer, data) = pool.create_buffer(w as i32, h as i32, stride as i32, wl_shm::Format::Argb8888)?;
         data.copy_from_slice(&overlay.dimmed);
         let mut canvas = Canvas { data, width: w as usize, height: h as usize };
-        paint_layout(&mut canvas, shot, &layout, self.font.as_ref());
+        paint_layout(&mut canvas, shot, &layout, self.font.as_ref(), &self.style);
 
         let overlay = &mut self.overlays[i];
         let surface = overlay.layer.wl_surface();
@@ -494,7 +492,7 @@ impl App {
 }
 
 /// Paint the editor's layout onto one monitor's (already dimmed) frame.
-fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<&Font>) {
+fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<&Font>, style: &Style) {
     let scale = shot.scale();
     let (ox, oy) = (shot.logical.x as f64, shot.logical.y as f64);
     let to_box = |r: RectF| Box2 {
@@ -531,63 +529,82 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
         // anyway), under the border so pixelate can't smear it
         draw::render(canvas, layout.strokes.iter().chain(layout.live.as_ref()), (ox, oy), scale, part);
 
-        // a border just inside each edge of the selection that lies on this monitor
+        // a border just inside each edge of the selection that lies on this
+        // monitor, with a dark hairline inside it so it shows on white too
         let t = ((1.5 * scale).round() as usize).max(1);
-        let mut fill = |xa: usize, xb: usize, ya: usize, yb: usize| {
-            for y in ya.min(h)..yb.min(h) {
-                for x in xa.min(w)..xb.min(w) {
-                    canvas.data[y * stride + x * 4..][..4].copy_from_slice(&[0xff; 4]);
+        let hair = ((scale).round() as usize).max(1);
+        let sides = [sel.x == part.x, sel.y == part.y, sel.right() == part.right(), sel.bottom() == part.bottom()];
+        let ring = |canvas: &mut Canvas, inset: usize, t: usize, c: Color| {
+            let [l, tp, r, b] = sides;
+            let (bx0, bx1) = (x0 + if l { inset } else { 0 }, x1.saturating_sub(if r { inset } else { 0 }));
+            let (by0, by1) = (y0 + if tp { inset } else { 0 }, y1.saturating_sub(if b { inset } else { 0 }));
+            if bx0 >= bx1 || by0 >= by1 {
+                return;
+            }
+            if tp {
+                canvas.fill((bx0, by0, bx1, (by0 + t).min(by1)), c);
+            }
+            if b {
+                canvas.fill((bx0, by1.saturating_sub(t).max(by0 + if tp { t } else { 0 }), bx1, by1), c);
+            }
+            let (ya, yb) = (by0 + if tp { t } else { 0 }, by1.saturating_sub(if b { t } else { 0 }));
+            if ya < yb {
+                if l {
+                    canvas.fill((bx0, ya, (bx0 + t).min(bx1), yb), c);
+                }
+                if r {
+                    canvas.fill((bx1.saturating_sub(t).max(bx0 + if l { t } else { 0 }), ya, bx1, yb), c);
                 }
             }
         };
-        if sel.x == part.x {
-            fill(x0, x0 + t, y0, y1);
-        }
-        if sel.right() == part.right() {
-            fill(x1.saturating_sub(t), x1, y0, y1);
-        }
-        if sel.y == part.y {
-            fill(x0, x1, y0, y0 + t);
-        }
-        if sel.bottom() == part.bottom() {
-            fill(x0, x1, y1.saturating_sub(t), y1);
-        }
+        ring(canvas, 0, t, style.selection_border);
+        ring(canvas, t, hair, Color(0, 0, 0, 70));
     }
-
 
     if layout.handles {
         let r = ui::HANDLE_R as f32 * s;
         for handle in Handle::ALL {
             let (hx, hy) = handle.point(sel);
             let (cx, cy) = (((hx - ox) * scale) as f32, ((hy - oy) * scale) as f32);
-            canvas.circle(cx, cy, r + 1.5 * s, HANDLE_RING);
-            canvas.circle(cx, cy, r, Color::WHITE);
+            if style.shadow {
+                canvas.circle(cx, cy + s, r + 3.0 * s, Color(0, 0, 0, 40));
+            }
+            canvas.circle(cx, cy, r + 1.2 * s, Color(0, 0, 0, 110));
+            canvas.circle(cx, cy, r, style.selection_border.opaque());
         }
     }
 
+    let big = style.radius * s;
+    let small = (big - 4.0 * s).max(3.0 * s);
+    let tip_radius = (big * 0.75).max(3.0 * s);
+
     let panel = |canvas: &mut Canvas, b: Box2, radius: f32| {
-        let rim = Box2 { x: b.x - s, y: b.y - s, w: b.w + 2.0 * s, h: b.h + 2.0 * s };
-        canvas.rounded_rect(rim, radius + s, PANEL_RIM);
-        canvas.rounded_rect(b, radius, PANEL);
+        if style.shadow {
+            canvas.shadow(b, radius, 16.0 * s, 5.0 * s, Color(0, 0, 0, 80));
+            canvas.shadow(b, radius, 3.5 * s, 1.0 * s, Color(0, 0, 0, 70));
+        }
+        canvas.rounded_rect(b, radius, style.panel);
+        canvas.rounded_outline(b, radius, s, style.panel_border);
     };
 
-    let px = ui::TEXT_PX * s;
-    let centred_text = |canvas: &mut Canvas, b: Box2, text: &str| {
+    let text_px = font.map_or(style.font_size, |f| f.size) * s;
+    let centred_text = |canvas: &mut Canvas, b: Box2, text: &str, c: Color| {
         if let Some(font) = font {
-            let tw = font.measure(text, px);
-            let baseline = b.y + (b.h + font.ascent(px) - font.descent(px)) / 2.0;
-            canvas.text(font, text, b.x + (b.w - tw) / 2.0, baseline.round(), px, Color::WHITE);
+            let tw = font.measure(text, text_px);
+            let baseline = b.y + (b.h + font.cap_height(text_px)) / 2.0;
+            canvas.text(font, text, b.x + (b.w - tw) / 2.0, baseline.round(), text_px, c);
         }
     };
+    let pressed = style.hover.fade(2.2);
 
     if let Some((rect, text)) = &layout.label {
         let b = to_box(*rect);
-        panel(canvas, b, 6.0 * s);
-        centred_text(canvas, b, text);
+        panel(canvas, b, tip_radius);
+        centred_text(canvas, b, text, style.text);
     }
 
     if let Some(tb) = &layout.tools {
-        panel(canvas, to_box(tb.rect), 8.0 * s);
+        panel(canvas, to_box(tb.rect), big);
         for (i, (rect, item)) in tb.items.iter().enumerate() {
             let b = to_box(*rect);
             let active = match item {
@@ -595,48 +612,61 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
                 _ => false,
             };
             if tb.pressed == Some(i) {
-                canvas.rounded_rect(b, 6.0 * s, PRESSED);
+                canvas.rounded_rect(b, small, if active { style.accent.mix(Color::BLACK, 0.2) } else { pressed });
             } else if active {
-                canvas.rounded_rect(b, 6.0 * s, ACTIVE);
+                let c = if tb.hover == Some(i) { style.accent.mix(Color::WHITE, 0.12) } else { style.accent };
+                canvas.rounded_rect(b, small, c);
             } else if tb.hover == Some(i) {
-                canvas.rounded_rect(b, 6.0 * s, HOVER);
+                canvas.rounded_rect(b, small, style.hover);
             }
             let enabled = match item {
                 Item::Undo => tb.can_undo,
                 Item::Redo => tb.can_redo,
                 _ => true,
             };
-            paint_icon(canvas, *item, b, s, tb.color, enabled);
+            paint_icon(canvas, *item, b, s, tb.color, enabled, style);
         }
         if let Some((rect, text)) = &tb.tip {
             let b = to_box(*rect);
-            panel(canvas, b, 6.0 * s);
-            centred_text(canvas, b, text);
+            panel(canvas, b, tip_radius);
+            centred_text(canvas, b, text, style.text);
         }
     }
 
     if let Some((bar, buttons)) = &layout.bar {
-        panel(canvas, to_box(*bar), 9.0 * s);
-        for (i, (rect, (label, _))) in buttons.iter().zip(ui::BUTTONS).enumerate() {
+        panel(canvas, to_box(*bar), big);
+        for (i, (rect, (label, action))) in buttons.iter().zip(ui::BUTTONS).enumerate() {
             let b = to_box(*rect);
-            if layout.pressed == Some(i) {
-                canvas.rounded_rect(b, 6.0 * s, PRESSED);
-            } else if layout.hover == Some(i) {
-                canvas.rounded_rect(b, 6.0 * s, HOVER);
+            let primary = action == Some(Action::Copy);
+            let (down, over) = (layout.pressed == Some(i), layout.hover == Some(i));
+            if primary {
+                let c = if down {
+                    style.accent.mix(Color::BLACK, 0.2)
+                } else if over {
+                    style.accent.mix(Color::WHITE, 0.12)
+                } else {
+                    style.accent
+                };
+                canvas.rounded_rect(b, small, c);
+            } else if down {
+                canvas.rounded_rect(b, small, pressed);
+            } else if over {
+                canvas.rounded_rect(b, small, style.hover);
             }
-            centred_text(canvas, b, label);
+            let ink = if primary || action.is_some() || over || down { style.text } else { style.text_dim };
+            centred_text(canvas, b, label, ink);
         }
     }
 }
 
 /// A toolbar button's picture, drawn into its box `b` (physical px; `s` is
 /// the scale). `color` is the selected palette entry.
-fn paint_icon(canvas: &mut Canvas, item: Item, b: Box2, s: f32, color: usize, enabled: bool) {
+fn paint_icon(canvas: &mut Canvas, item: Item, b: Box2, s: f32, color: usize, enabled: bool, style: &Style) {
     let all = (0, 0, canvas.width, canvas.height);
     let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
     // icon coordinates: logical px from the centre
     let at = |x: f32, y: f32| (cx + x * s, cy + y * s);
-    let ink = if enabled { Color::WHITE } else { Color(255, 255, 255, 90) };
+    let ink = if enabled { style.text } else { style.text_dim.fade(0.55) };
     let line = 1.8 * s;
     match item {
         Item::Tool(Tool::Pen) => {
@@ -665,14 +695,14 @@ fn paint_icon(canvas: &mut Canvas, item: Item, b: Box2, s: f32, color: usize, en
                 for (col, x) in [-6.0, -2.0, 2.0].into_iter().enumerate() {
                     let a = if (row + col) % 2 == 0 { 230 } else { 90 };
                     let (px, py) = at(x, y);
-                    canvas.rounded_rect(Box2 { x: px, y: py, w: 4.0 * s, h: 4.0 * s }, 0.0, Color(255, 255, 255, a));
+                    canvas.rounded_rect(Box2 { x: px, y: py, w: 4.0 * s, h: 4.0 * s }, 0.0, style.text.fade(a as f32 / 255.0));
                 }
             }
         }
         Item::Color(i) => {
             if i == color {
-                canvas.circle(cx, cy, 8.5 * s, Color::WHITE);
-                canvas.circle(cx, cy, 7.0 * s, PANEL);
+                canvas.circle(cx, cy, 8.5 * s, style.text);
+                canvas.circle(cx, cy, 7.2 * s, style.panel.opaque());
             }
             canvas.circle(cx, cy, 5.5 * s, draw::PALETTE[i]);
         }
@@ -1018,7 +1048,12 @@ mod preview {
         }
         let shot = Shot { name: "test".into(), logical: Rect::new(0, 0, info.width as i32, info.height as i32), image };
 
-        let font = Font::system();
+        // NOSHOT_PREVIEW_STYLE=file.toml: a config file whose [style] to use
+        let style = match std::env::var("NOSHOT_PREVIEW_STYLE") {
+            Ok(path) => crate::config::load(Some(std::path::Path::new(&path))).unwrap().style,
+            Err(_) => Style::default(),
+        };
+        let font = Font::load(&style.font, style.font_size);
         let monitors = vec![ui::Monitor { rect: shot.logical, scale: 1.0 }];
         // NOSHOT_PREVIEW_HOVER=x,y: no selection, the pointer over a live
         // Hyprland window instead (x,y are global; the capture sits at 0,0)
@@ -1077,11 +1112,11 @@ mod preview {
         let mut data = shot.image.data.clone();
         for px in data.as_chunks_mut::<4>().0 {
             for c in &mut px[..3] {
-                *c = ((*c as u16 * DIM) >> 8) as u8;
+                *c = ((*c as u16 * brightness(&style)) >> 8) as u8;
             }
         }
         let mut canvas = Canvas { data: &mut data, width: info.width as usize, height: info.height as usize };
-        paint_layout(&mut canvas, &shot, &layout, font.as_ref());
+        paint_layout(&mut canvas, &shot, &layout, font.as_ref(), &style);
         let out = Image { width: info.width, height: info.height, data };
         std::fs::write(output, out.to_png().unwrap()).unwrap();
     }

@@ -9,6 +9,40 @@ pub struct Color(pub u8, pub u8, pub u8, pub u8);
 
 impl Color {
     pub const WHITE: Color = Color(255, 255, 255, 255);
+    pub const BLACK: Color = Color(0, 0, 0, 255);
+
+    /// `#rrggbb` or `#rrggbbaa`.
+    pub fn parse(s: &str) -> Result<Color, String> {
+        let bad = || format!("invalid colour {s:?}: expected \"#rrggbb\" or \"#rrggbbaa\"");
+        let hex = s.trim().strip_prefix('#').ok_or_else(bad)?;
+        if !hex.is_ascii() || !(hex.len() == 6 || hex.len() == 8) {
+            return Err(bad());
+        }
+        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| bad());
+        Ok(Color(byte(0)?, byte(2)?, byte(4)?, if hex.len() == 8 { byte(6)? } else { 255 }))
+    }
+
+    /// The same colour with its alpha multiplied by `k`.
+    pub fn fade(self, k: f32) -> Color {
+        Color(self.0, self.1, self.2, (self.3 as f32 * k).round().clamp(0.0, 255.0) as u8)
+    }
+
+    /// Linear blend towards `o`, `t` in 0..=1 (alpha included).
+    pub fn mix(self, o: Color, t: f32) -> Color {
+        let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8;
+        Color(m(self.0, o.0), m(self.1, o.1), m(self.2, o.2), m(self.3, o.3))
+    }
+
+    pub fn opaque(self) -> Color {
+        Color(self.0, self.1, self.2, 255)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Color {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = <String as serde::Deserialize>::deserialize(d)?;
+        Color::parse(&s).map_err(serde::de::Error::custom)
+    }
 }
 
 /// A rectangle in physical pixels of one canvas.
@@ -46,6 +80,51 @@ impl Canvas<'_> {
     /// Pixel range covering [lo, hi), clipped to `max`.
     fn span(lo: f32, hi: f32, max: usize) -> std::ops::Range<usize> {
         (lo.floor().max(0.0) as usize)..(hi.ceil().max(0.0) as usize).min(max)
+    }
+
+    /// Signed distance from the centre of pixel (x, y) to a rounded box
+    /// (negative inside).
+    #[inline]
+    fn sdf(b: Box2, r: f32, x: usize, y: usize) -> f32 {
+        let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+        let (hx, hy) = (b.w / 2.0 - r, b.h / 2.0 - r);
+        let qx = (x as f32 + 0.5 - cx).abs() - hx;
+        let qy = (y as f32 + 0.5 - cy).abs() - hy;
+        (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
+    }
+
+    /// A soft shadow of a rounded box: `blur` px of falloff, shifted down by
+    /// `dy`. Only touches the pixels around the box.
+    pub fn shadow(&mut self, b: Box2, radius: f32, blur: f32, dy: f32, c: Color) {
+        let r = radius.min(b.w / 2.0).min(b.h / 2.0).max(0.0);
+        let b = Box2 { y: b.y + dy, ..b };
+        for y in Self::span(b.y - blur, b.y + b.h + blur, self.height) {
+            for x in Self::span(b.x - blur, b.x + b.w + blur, self.width) {
+                let t = (1.0 - (Self::sdf(b, r, x, y) + blur * 0.3) / (blur * 1.3)).clamp(0.0, 1.0);
+                self.blend(x, y, c, t * t * (3.0 - 2.0 * t));
+            }
+        }
+    }
+
+    /// An outline `width` thick running just inside the edge of a rounded box.
+    pub fn rounded_outline(&mut self, b: Box2, radius: f32, width: f32, c: Color) {
+        let r = radius.min(b.w / 2.0).min(b.h / 2.0).max(0.0);
+        for y in Self::span(b.y, b.y + b.h, self.height) {
+            for x in Self::span(b.x, b.x + b.w, self.width) {
+                let d = Self::sdf(b, r, x, y);
+                let cov = (0.5 - d).clamp(0.0, 1.0) - (0.5 - d - width).clamp(0.0, 1.0);
+                self.blend(x, y, c, cov);
+            }
+        }
+    }
+
+    /// Blend a plain pixel rectangle.
+    pub fn fill(&mut self, (x0, y0, x1, y1): Clip, c: Color) {
+        for y in y0.min(self.height)..y1.min(self.height) {
+            for x in x0.min(self.width)..x1.min(self.width) {
+                self.blend(x, y, c, 1.0);
+            }
+        }
     }
 
     /// Fill a box with rounded corners, anti-aliased along the edges.
@@ -215,36 +294,56 @@ impl Canvas<'_> {
 
 pub struct Font {
     inner: fontdue::Font,
+    /// Text size in logical px.
+    pub size: f32,
 }
 
 impl Font {
-    /// The system's sans-serif, via fontconfig. None if there's no usable
+    /// The font fontconfig picks for `pattern`. None if there's no usable
     /// font, in which case the overlay simply goes without text.
-    pub fn system() -> Option<Font> {
-        let out = Command::new("fc-match").args(["-f", "%{file}", "sans-serif:weight=medium"]).output().ok()?;
+    pub fn load(pattern: &str, size: f32) -> Option<Font> {
+        let out = Command::new("fc-match").args(["-f", "%{file}", pattern]).output().ok()?;
         let path = String::from_utf8(out.stdout).ok()?;
         let bytes = std::fs::read(path.trim()).ok()?;
         let inner = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).ok()?;
-        Some(Font { inner })
+        Some(Font { inner, size })
     }
 
     pub fn measure(&self, s: &str, px: f32) -> f32 {
         s.chars().map(|c| self.inner.metrics(c, px).advance_width).sum()
     }
 
-    /// Distance from the baseline up to the top of capital letters, roughly.
-    pub fn ascent(&self, px: f32) -> f32 {
-        self.inner.horizontal_line_metrics(px).map(|m| m.ascent).unwrap_or(px * 0.8)
-    }
-
-    pub fn descent(&self, px: f32) -> f32 {
-        self.inner.horizontal_line_metrics(px).map(|m| -m.descent).unwrap_or(px * 0.2)
+    /// Height of capital letters (and digits): what "vertically centred"
+    /// should line up with.
+    pub fn cap_height(&self, px: f32) -> f32 {
+        let h = self.inner.metrics('H', px).height as f32;
+        if h > 0.0 { h } else { px * 0.7 }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colour_parsing() {
+        assert_eq!(Color::parse("#0a84ff"), Ok(Color(10, 132, 255, 255)));
+        assert_eq!(Color::parse("#FFFFFF28"), Ok(Color(255, 255, 255, 40)));
+        for bad in ["", "0a84ff", "#fff", "#12345", "#gg0000", "#0a84ff1", "#ééé"] {
+            let e = Color::parse(bad).unwrap_err();
+            assert!(e.contains("#rrggbb"), "{e}");
+        }
+    }
+
+    #[test]
+    fn shadow_fades_out() {
+        let mut data = vec![255u8; 60 * 60 * 4];
+        let mut c = Canvas { data: &mut data, width: 60, height: 60 };
+        c.shadow(Box2 { x: 20.0, y: 20.0, w: 20.0, h: 20.0 }, 4.0, 10.0, 0.0, Color(0, 0, 0, 200));
+        let at = |x: usize, y: usize| data[(y * 60 + x) * 4];
+        assert!(at(30, 15) < at(30, 8) && at(30, 30) < 100);
+        assert_eq!(at(0, 0), 255);
+    }
 
     #[test]
     fn rounded_rect_fills_inside_and_leaves_corner() {

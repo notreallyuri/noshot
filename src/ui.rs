@@ -323,7 +323,7 @@ pub struct Editor {
 
 fn text_width(font: Option<&Font>, s: &str) -> f64 {
     match font {
-        Some(f) => f.measure(s, TEXT_PX) as f64,
+        Some(f) => f.measure(s, f.size) as f64,
         None => s.chars().count() as f64 * TEXT_PX as f64 * 0.55,
     }
 }

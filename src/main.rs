@@ -107,6 +107,7 @@ struct Settings {
     notify_save: bool,
     notify_copy: bool,
     notify_errors: bool,
+    style: config::Style,
 }
 
 impl Settings {
@@ -124,6 +125,7 @@ impl Settings {
             notify_save: !cli.no_notify && (cli.notify || cfg.notify.on_save),
             notify_copy: !cli.no_notify && (cli.notify || cfg.notify.on_copy),
             notify_errors: !cli.no_notify && !cli.stdout && cfg.notify.errors,
+            style: cfg.style,
         }
     }
 }
@@ -227,7 +229,7 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
             } else {
                 Vec::new()
             };
-            let Some((area, chosen, strokes)) = session.select(windows, s.instant)? else { return Ok(false) };
+            let Some((area, chosen, strokes)) = session.select(windows, s.instant, &s.style)? else { return Ok(false) };
             action = chosen;
             annotations = Some((area, strokes));
             compose(session.shots(), area)

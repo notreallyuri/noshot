@@ -39,7 +39,8 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
     Runs on a calloop event loop (Wayland queue = one source); SCTK's
     `get_keyboard_with_repeat` timer repeats held arrow keys.
   - `paint.rs` — software drawing onto the B,G,R,A frame (rounded boxes,
-    circles, thick lines, triangles, pixelate, fontdue text). Font comes from `fc-match sans-serif`.
+    circles, thick lines, triangles, pixelate, outlines, soft shadows, fontdue text).
+    `Color` parses `#rrggbb[aa]`. Font comes from `fc-match` with the `[style] font` pattern.
   - `output.rs` — save, save-as dialog, clipboard, notifications.
   - `hyprland.rs` — IPC socket queries. `windows()` lists the snap targets,
     topmost first. Hyprland's `visible` flag is true even on hidden
@@ -50,6 +51,8 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
     namespace for this tool family; `~/.config/noshot` is a symlink to the old
     Lua script). `noshot.example.toml` must parse to `Config::default()` — a
     test enforces it, and `--default-config` prints it.
+    `[style]` (colours, radius, font, shadow, dim) is passed to `Session::select`
+    and used by `paint_layout`; no hard-coded colours in wayland.rs.
 - **Detached helpers** (hidden subcommands, re-exec of `current_exe`, own
   process group):
   - `__serve-clipboard` — Wayland clipboards are served by the process that
@@ -100,7 +103,7 @@ Done: freeze + region editor (move, resize, handles, arrow nudge, size label,
 action bar, held arrows repeat), drawing tools (see `draw.rs`; no text tool
 yet), window snapping (hover highlights the window, a click takes it,
 `region.windows` turns it off), `screen` / `all`, copy / save / save-as, TOML
-config, notifications with actions. Print, SUPER+Print, CTRL+Print and
+config (incl. `[style]` for the overlay's look), notifications with actions. Print, SUPER+Print, CTRL+Print and
 ALT+Print (`region --instant`, in place of the Lua `window --pick`) use this
 binary.
 
