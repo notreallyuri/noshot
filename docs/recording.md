@@ -126,6 +126,12 @@ everything the Lua script does today, so the Lua script can be dropped.
     folder / Delete).
   - **status:** read the state file, check the pid, print the JSON above.
   - **stale state:** if the pid is gone, clean up the state file and socket.
+  - **orphans:** the client can die after spawning gsr and before writing the
+    state (Ctrl+C, closed terminal; seen once with a portal recording). While
+    starting, the client catches SIGINT/SIGTERM/SIGHUP, and any command adopts
+    a gsr whose `/proc/<pid>/cmdline` has `-ipc <our socket>` but no state file
+    (stopped via the SIGINT fallback if its socket file is gone). `start`
+    never deletes the socket of a live recorder.
 - **Engine interface:** a small trait (`start(spec)`, `stop`, `set_paused`,
   `save_replay(seconds)`) with the gsr implementation in `src/record/gsr.rs`
   (or similar); `spec` is noshot's own description of the job (target, fps,

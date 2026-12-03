@@ -301,7 +301,8 @@ impl Menu {
 
         let button_w = |text: &str| (measure(text) + 2.0 * BUTTON_PAD_X).ceil().max(BUTTON_MIN_W);
         let buttons_w = button_w("Cancel") + BUTTON_GAP + button_w("Record");
-        let inner_w = (label_col + LABEL_GAP + controls_w).max(buttons_w);
+        let controls_x = label_col + LABEL_GAP;
+        let inner_w = (controls_x + controls_w).max(buttons_w);
         let panel_w = (inner_w + 2.0 * PAD).ceil();
         let rows_h = Field::ALL.len() as f64 * ROW_H + (Field::ALL.len() - 1) as f64 * ROW_GAP;
         let panel_h = PAD + TITLE_H + TITLE_GAP + rows_h + FOOTER_GAP + BUTTON_H + PAD;
@@ -316,7 +317,7 @@ impl Menu {
         for (i, &field) in Field::ALL.iter().enumerate() {
             let n = self.options(field).len();
             let tw = track_w(i);
-            let track = rect(right - tw, y, tw, ROW_H);
+            let track = rect(px + PAD + controls_x, y, tw, ROW_H);
             let segs = (0..n)
                 .map(|k| {
                     rect(
@@ -408,8 +409,16 @@ impl Menu {
         }
     }
 
+    #[cfg(test)]
     pub fn key(&mut self, key: Key) {
+        self.key_with(key, false);
+    }
+
+    /// `modified`: Ctrl, Alt or Super is held. Then letters are not ours
+    /// (Ctrl+C must not toggle the cursor); Enter and Escape still work.
+    pub fn key_with(&mut self, key: Key, modified: bool) {
         match key {
+            Key::Char(_) if modified => {}
             Key::Enter => self.activate(Target::Record),
             Key::Escape => self.activate(Target::Cancel),
             Key::Char(c) => {
@@ -524,11 +533,18 @@ mod tests {
             }
         }
         assert!(l.cancel.x + l.cancel.w < l.record.x);
-        // the controls are right-aligned to the same edge
-        let edge = l.record.x + l.record.w;
+        // the controls start at one column, after the widest label and key
+        let col = l.rows[0].track.x;
+        let widest_label_end = l.rows.iter().map(|r| r.hint.x + r.hint.w).fold(0.0, f64::max);
+        assert!(col > widest_label_end);
         for row in &l.rows {
-            assert!((row.track.x + row.track.w - edge).abs() < 1e-9);
+            assert!((row.track.x - col).abs() < 1e-9, "{:?}", row.field);
         }
+        // the panel is as wide as its widest row, plus the padding
+        let rightmost = l.rows.iter().map(|r| r.track.x + r.track.w).fold(0.0, f64::max);
+        let buttons_right = l.record.x + l.record.w;
+        assert!((l.panel.x + l.panel.w - PAD - rightmost.max(buttons_right)).abs() < 1.0);
+        assert!(buttons_right <= l.panel.x + l.panel.w - PAD + 1e-9);
     }
 
     #[test]
@@ -617,6 +633,20 @@ mod tests {
 
         let mut m = menu();
         m.key(Key::Escape);
+        assert_eq!(m.outcome, Some(Outcome::Cancel));
+    }
+
+    #[test]
+    fn letters_ignore_ctrl_alt_super() {
+        let mut m = menu();
+        for c in ['c', 'a', 'm', 'd', 'f', 'q'] {
+            m.key_with(Key::Char(c), true);
+        }
+        assert_eq!(m.choices(), &Choices::from_config(&Record::default()));
+        m.key_with(Key::Char('c'), false);
+        assert!(!m.choices().cursor);
+        // Enter and Escape are not letters
+        m.key_with(Key::Escape, true);
         assert_eq!(m.outcome, Some(Outcome::Cancel));
     }
 

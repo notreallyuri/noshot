@@ -68,6 +68,13 @@ records and forwards its screenshot modes here.
     socket before the portal picker is answered). A cancelled picker is
     detected by gsr's log line "canceled by the user" and is not an error.
     Record commands take `noshot-record.lock`, never the screenshot lock.
+    **Never orphan** (`adopt.rs`): while gsr starts, `SignalGuard` catches SIGINT/
+    SIGTERM/SIGHUP (a no-op handler, not SIG_IGN, which gsr would inherit) so a Ctrl+C or
+    closed terminal can't kill the client between spawn and state write. A recorder whose
+    cmdline has `-ipc <our socket>` but no state file is adopted (state rebuilt from
+    `/proc`: start time from stat field 22 + btime) by toggle, `record-stop` and
+    `status` (status only when the lock is free: a starting recorder looks the same);
+    `Gsr::start` refuses to delete the socket of a live recorder.
     `[record]` config; record-only flags are rejected with screenshot modes
     and vice versa (`main::misplaced_flags`).
   - `record/` — screen recording through gpu-screen-recorder (`docs/recording.md`).
@@ -77,7 +84,8 @@ records and forwards its screenshot modes here.
     interactions there first), `menu_wl.rs` its layer-shell surface (own small SCTK `App`,
     separate from `wayland.rs` because it needs no screencopy; painted with `paint.rs`
     and `[style]` on a `Canvas { translucent: true }`, premultiplied ARGB). Keys: Enter
-    record, Esc cancel, A/M/C toggle audio/mic/cursor, D/F/Q step duration/fps/quality.
+    record, Esc cancel, A/M/C toggle audio/mic/cursor, D/F/Q step duration/fps/quality (letters ignore Ctrl/Alt/Super).
+    Controls are left-aligned at one column after the widest label + key.
     Choices go onto a copy of `[record]`; cancel exits 1 quietly. The menu is closed and
     the connection dropped before gsr starts. `--duration` / `[record] duration` auto-stop
     through the `__record-timer` helper.

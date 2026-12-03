@@ -77,6 +77,7 @@ pub fn run(style: &Style, rec: &Record) -> Result<Option<Choices>> {
         pointer: None,
         pointer_shape: None,
         keyboard: None,
+        modified: false,
         enter_serial: None,
         cursor: None,
         font,
@@ -172,6 +173,8 @@ struct App {
     pointer: Option<wl_pointer::WlPointer>,
     pointer_shape: Option<WpCursorShapeDeviceV1>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// Ctrl, Alt or Super is held
+    modified: bool,
     enter_serial: Option<u32>,
     cursor: Option<Cursor>,
     font: Option<Font>,
@@ -473,7 +476,7 @@ impl KeyboardHandler for App {
 
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
         if let Some(key) = Self::key_for(event.keysym) {
-            self.menu.key(key);
+            self.menu.key_with(key, self.modified);
             self.changed();
         }
     }
@@ -482,7 +485,9 @@ impl KeyboardHandler for App {
 
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
 
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: Modifiers, _: RawModifiers, _: u32) {}
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, modifiers: Modifiers, _: RawModifiers, _: u32) {
+        self.modified = modifiers.ctrl || modifiers.alt || modifiers.logo;
+    }
 }
 
 impl PointerHandler for App {
