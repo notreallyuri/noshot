@@ -79,13 +79,19 @@ records and forwards its screenshot modes here.
     and vice versa (`main::misplaced_flags`).
   - `record/` — screen recording through gpu-screen-recorder (`docs/recording.md`).
     `mod.rs` commands/state file/auto-stop, `gsr.rs` the engine. A plain `noshot record`
-    (no target or option flag, `[record] menu = true`) first opens the options menu:
-    `menu.rs` is its pure logic (values, layout, hit-testing, keys; unit-tested; change
-    interactions there first), `menu_wl.rs` its layer-shell surface (own small SCTK `App`,
-    separate from `wayland.rs` because it needs no screencopy; painted with `paint.rs`
-    and `[style]` on a `Canvas { translucent: true }`, premultiplied ARGB). Keys: Enter
-    record, Esc cancel, A/M/C toggle audio/mic/cursor, D/F/Q step duration/fps/quality (letters ignore Ctrl/Alt/Super).
-    Controls are left-aligned at one column after the widest label + key.
+    (no target or option flag, `[record] menu = true`) first opens the Hub options menu
+    (header + close, icon toggles for audio/mic/cursor, a big red record button, value chips
+    for auto-stop/fps/quality that open a list, key-hint line):
+    `menu.rs` is its pure logic (values, layout, hit-testing, keys, Tab/arrow focus ring,
+    chip lists, tooltips; unit-tested; change interactions there first), `menu_wl.rs` its
+    layer-shell surface (own small SCTK `App`, separate from `wayland.rs` because it needs
+    no screencopy; painted with `paint.rs`, `icons.rs` vector icons and `[style]` incl.
+    `record` red, on a `Canvas { translucent: true }`, premultiplied ARGB). The surface is
+    sized once for the panel plus the tallest chip list; a click outside the open list
+    closes it. Keys: Enter record (or activate the focused control), Esc closes a list /
+    cancels, A/M/C toggle audio/mic/cursor, D/F/Q step duration/fps/quality (letters ignore
+    Ctrl/Alt/Super), Tab/Shift+Tab/arrows move the focus ring (shown after the first), Space activates.
+    The planned `record-menu` live strip is described in `docs/recording.md` (not built yet).
     Choices go onto a copy of `[record]`; cancel exits 1 quietly. The menu is closed and
     the connection dropped before gsr starts. `--duration` / `[record] duration` auto-stop
     through the `__record-timer` helper.
@@ -158,10 +164,10 @@ records and forwards its screenshot modes here.
   Captures contain whatever is on the user's screen: delete them afterwards.
   The record menu has its own preview (no screen content; never open it for real):
   ```
-  NOSHOT_MENU_PREVIEW_OUT=/tmp/claude-1000/menu.png cargo test menu_preview -- --ignored
+  cargo test menu_preview -- --ignored
   ```
-  writes `menu-1x.png`, `menu-2x.png` and `menu-hover-1x/2x.png` (options changed,
-  pointer over a segment). `NOSHOT_PREVIEW_STYLE=file.toml` previews another `[style]`.
+  writes `/tmp/claude-1000/hub-{default,tooltip,list,focus,record-hover}-{1,2}x.png`
+  (`NOSHOT_MENU_PREVIEW_DIR` changes the folder). `NOSHOT_PREVIEW_STYLE=file.toml` previews another `[style]`.
 - Killing test helpers: `pgrep -f`/`pkill -f` also match the shell command
   that contains the pattern and kill it. Use a pattern that can't match
   itself, e.g. `pgrep -f '[_]_notify-saved'`.

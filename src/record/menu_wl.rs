@@ -41,9 +41,10 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
 
-use super::menu::{self, Choices, Key, Menu, Outcome, Target};
+use super::menu::{self, Choices, Dir, Field, Key, Menu, Outcome, Target};
 use crate::config::{Record, Style};
 use crate::hyprland;
+use crate::icons::{self, Icon};
 use crate::paint::{Box2, Canvas, Color, Font};
 use crate::ui::{Cursor, RectF};
 
@@ -58,11 +59,12 @@ pub fn run(style: &Style, rec: &Record) -> Result<Option<Choices>> {
     let mut event_loop = EventLoop::<App>::try_new().context("creating the event loop")?;
 
     let font = Font::load(&style.font, style.font_size);
-    let measure = |s: &str| match &font {
-        Some(f) => f.measure(s, f.size) as f64,
-        None => s.chars().count() as f64 * style.font_size as f64 * 0.55,
+    let measure = |s: &str, px: f64| match &font {
+        Some(f) => f.measure(s, px as f32) as f64,
+        None => s.chars().count() as f64 * px * 0.55,
     };
-    let menu = Menu::new(Choices::from_config(rec), &measure);
+    let base_px = font.as_ref().map_or(style.font_size, |f| f.size) as f64;
+    let menu = Menu::new(Choices::from_config(rec), base_px, &measure);
 
     let mut app = App {
         qh: qh.clone(),
@@ -78,6 +80,7 @@ pub fn run(style: &Style, rec: &Record) -> Result<Option<Choices>> {
         pointer_shape: None,
         keyboard: None,
         modified: false,
+        shift: false,
         enter_serial: None,
         cursor: None,
         font,
@@ -175,6 +178,7 @@ struct App {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     /// Ctrl, Alt or Super is held
     modified: bool,
+    shift: bool,
     enter_serial: Option<u32>,
     cursor: Option<Cursor>,
     font: Option<Font>,
@@ -274,10 +278,18 @@ impl App {
         Ok(())
     }
 
-    fn key_for(keysym: Keysym) -> Option<Key> {
+    fn key_for(keysym: Keysym, shift: bool) -> Option<Key> {
         Some(match keysym {
             Keysym::Escape => Key::Escape,
             Keysym::Return | Keysym::KP_Enter => Key::Enter,
+            Keysym::ISO_Left_Tab => Key::BackTab,
+            Keysym::Tab if shift => Key::BackTab,
+            Keysym::Tab => Key::Tab,
+            Keysym::space => Key::Space,
+            Keysym::Up => Key::Arrow(Dir::Up),
+            Keysym::Down => Key::Arrow(Dir::Down),
+            Keysym::Left => Key::Arrow(Dir::Left),
+            Keysym::Right => Key::Arrow(Dir::Right),
             k => {
                 let c = k.key_char()?;
                 if !c.is_ascii_alphabetic() {
@@ -294,9 +306,38 @@ impl App {
 fn paint(canvas: &mut Canvas, menu: &Menu, font: Option<&Font>, style: &Style, s: f32) {
     let layout = menu.layout();
     let bx = |r: &RectF| Box2 { x: r.x as f32 * s, y: r.y as f32 * s, w: r.w as f32 * s, h: r.h as f32 * s };
+    let grow = |b: Box2, by: f32| Box2 { x: b.x - by, y: b.y - by, w: b.w + 2.0 * by, h: b.h + 2.0 * by };
+    let mid = |b: Box2| (b.x + b.w / 2.0, b.y + b.h / 2.0);
     let big = style.radius * s;
     let small = (big - 4.0 * s).max(3.0 * s);
-    let seg_radius = (small - 2.0 * s).max(2.0 * s);
+    let base_px = font.map_or(style.font_size, |f| f.size) as f64;
+
+    let text_at = |canvas: &mut Canvas, b: Box2, text: &str, px: f64, x: f32, c: Color| {
+        if let Some(font) = font {
+            let px = px as f32 * s;
+            canvas.text(font, text, x, baseline(font, b, px), px, c);
+        }
+    };
+    let centred = |canvas: &mut Canvas, b: Box2, text: &str, px: f64, c: Color| {
+        if let Some(font) = font {
+            let w = font.measure(text, px as f32 * s);
+            text_at(canvas, b, text, px, b.x + (b.w - w) / 2.0, c);
+        }
+    };
+    // a small key cap: a letter, or the Enter arrow
+    let keycap = |canvas: &mut Canvas, r: &RectF, key: Option<char>| {
+        let b = bx(r);
+        canvas.rounded_rect(b, 4.0 * s, Color(255, 255, 255, 26));
+        canvas.rounded_outline(b, 4.0 * s, s, Color(255, 255, 255, 36));
+        let ink = style.text.fade(0.75);
+        match key {
+            Some(k) => centred(canvas, b, &k.to_string(), menu::KEY_PX, ink),
+            None => {
+                let (cx, cy) = mid(b);
+                icons::paint(canvas, Icon::Enter, cx, cy, 11.0 * s, ink);
+            }
+        }
+    };
 
     // the same panel as the overlay's label, toolbar and action bar
     let panel = bx(&layout.panel);
@@ -307,79 +348,142 @@ fn paint(canvas: &mut Canvas, menu: &Menu, font: Option<&Font>, style: &Style, s
     canvas.rounded_rect(panel, big, style.panel);
     canvas.rounded_outline(panel, big, s, style.panel_border);
 
-    let text_px = font.map_or(style.font_size, |f| f.size) * s;
-    let neutral = style.hover.fade(2.2);
-    let centred = |canvas: &mut Canvas, b: Box2, text: &str, c: Color| {
-        if let Some(font) = font {
-            let tw = font.measure(text, text_px);
-            canvas.text(font, text, b.x + (b.w - tw) / 2.0, baseline(font, b, text_px), text_px, c);
-        }
-    };
-    let left = |canvas: &mut Canvas, b: Box2, text: &str, c: Color| {
-        if let Some(font) = font {
-            canvas.text(font, text, b.x, baseline(font, b, text_px), text_px, c);
-        }
-    };
+    // header
+    let h = bx(&layout.header);
+    text_at(canvas, h, menu::TITLE, menu::HEADER_PX, h.x, style.text.fade(0.6));
+    let b = bx(&layout.close);
+    if menu.pressed == Some(Target::Close) || menu.hover == Some(Target::Close) {
+        canvas.rounded_rect(b, 6.0 * s, style.hover);
+    }
+    let (cx, cy) = mid(b);
+    icons::paint(canvas, Icon::X, cx, cy, 14.0 * s, style.text.fade(0.6));
 
-    left(canvas, bx(&layout.title), menu::TITLE, style.text_dim);
-
-    for row in &layout.rows {
-        left(canvas, bx(&row.label), row.field.label(), style.text);
-        if let Some(font) = font {
-            let b = bx(&row.hint);
-            let key = row.field.key().to_string();
-            let w = font.measure(&key, text_px);
-            canvas.text(font, &key, b.x + b.w - w, baseline(font, b, text_px), text_px, style.text_dim);
-        }
-
-        canvas.rounded_rect(bx(&row.track), small, style.hover);
-        let selected = menu.selected(row.field);
-        for (i, (rect, text)) in row.segs.iter().zip(menu.options(row.field)).enumerate() {
-            let b = bx(rect);
-            let this = Target::Seg(row.field, i);
-            let (over, down) = (menu.hover == Some(this), menu.pressed == Some(this));
-            let ink = if i == selected {
-                let fill = if menu.is_off(row.field, i) {
-                    neutral
-                } else if down {
-                    style.accent.mix(Color::BLACK, 0.2)
-                } else if over {
-                    style.accent.mix(Color::WHITE, 0.12)
-                } else {
-                    style.accent
-                };
-                canvas.rounded_rect(b, seg_radius, fill);
-                style.text
+    // toggles
+    let lighter = style.accent.mix(Color::WHITE, 0.3);
+    for &(field, rect) in &layout.toggles {
+        let b = bx(&rect);
+        let this = Target::Toggle(field);
+        let (over, down) = (menu.hover == Some(this), menu.pressed == Some(this));
+        let icon = match field {
+            Field::Audio => Icon::Speaker,
+            Field::Mic => Icon::Mic,
+            _ => Icon::Pointer,
+        };
+        let ink = if menu.is_on(field) {
+            let fill = if down {
+                0.34
+            } else if over {
+                0.3
             } else {
-                if down {
-                    canvas.rounded_rect(b, seg_radius, neutral);
-                } else if over {
-                    canvas.rounded_rect(b, seg_radius, style.hover);
-                }
-                if over || down { style.text } else { style.text_dim }
+                0.22
             };
-            centred(canvas, b, &text, ink);
+            canvas.rounded_rect(b, 8.0 * s, style.accent.fade(fill));
+            canvas.rounded_outline(b, 8.0 * s, s, style.accent.fade(0.55));
+            lighter
+        } else {
+            if down {
+                canvas.rounded_rect(b, 8.0 * s, style.hover.fade(1.6));
+            } else if over {
+                canvas.rounded_rect(b, 8.0 * s, style.hover);
+            }
+            style.text.fade(if over || down { 0.85 } else { 0.6 })
+        };
+        let (cx, cy) = mid(b);
+        icons::paint(canvas, icon, cx, cy, 20.0 * s, ink);
+    }
+
+    // the record button: a ring, a dot, a soft glow
+    let b = bx(&layout.record);
+    let (cx, cy) = mid(b);
+    let (over, down) = (menu.hover == Some(Target::Record), menu.pressed == Some(Target::Record));
+    if style.shadow {
+        canvas.shadow(b, b.w / 2.0, 16.0 * s, 0.0, style.record.fade(0.35));
+    }
+    canvas.rounded_rect(b, b.w / 2.0, style.panel.opaque());
+    canvas.rounded_rect(b, b.w / 2.0, Color(255, 255, 255, 20));
+    if over || down {
+        canvas.rounded_rect(b, b.w / 2.0, style.record.fade(if down { 0.26 } else { 0.18 }));
+    }
+    canvas.rounded_outline(b, b.w / 2.0, 2.0 * s, style.record);
+    canvas.circle(cx, cy, if down { 13.0 } else { 14.0 } * s, style.record);
+    let label = bx(&layout.record_label);
+    text_at(canvas, label, "Record", base_px, label.x, style.text);
+    keycap(canvas, &layout.keycap, None);
+
+    // chips
+    for chip in &layout.chips {
+        let b = bx(&chip.rect);
+        let this = Target::Chip(chip.field);
+        let over = menu.hover == Some(this) || menu.open == Some(chip.field);
+        let down = menu.pressed == Some(this);
+        canvas.rounded_rect(b, 8.0 * s, Color(255, 255, 255, if down { 46 } else if over { 36 } else { 18 }));
+        let icon = match chip.field {
+            Field::Duration => Icon::Timer,
+            Field::Fps => Icon::Gauge,
+            _ => Icon::Sparkle,
+        };
+        let (ix, iy) = mid(bx(&chip.icon));
+        icons::paint(canvas, icon, ix, iy, menu::CHIP_ICON as f32 * s, style.text.fade(0.6));
+        let t = bx(&chip.text);
+        text_at(canvas, t, &menu.value_label(chip.field), base_px, t.x, style.text);
+        let (vx, vy) = mid(bx(&chip.chevron));
+        icons::paint(canvas, Icon::ChevronDown, vx, vy, menu::CHIP_CHEVRON as f32 * s, style.text.fade(0.5));
+    }
+
+    // key hints
+    let h = bx(&layout.hint);
+    text_at(canvas, h, menu::HINT, menu::HINT_PX, h.x, style.text.fade(0.45));
+
+    // the keyboard focus ring, just outside the control
+    if let Some(target) = menu.focus {
+        let (rect, radius) = match target {
+            Target::Toggle(f) => (layout.toggles.iter().find(|t| t.0 == f).map(|t| t.1), 8.0),
+            Target::Chip(f) => (layout.chips.iter().find(|c| c.field == f).map(|c| c.rect), 8.0),
+            Target::Record => (Some(layout.record), menu::RECORD as f32 / 2.0),
+            Target::Close => (Some(layout.close), 6.0),
+            Target::Option(_) => (None, 0.0),
+        };
+        if let Some(r) = rect {
+            canvas.rounded_outline(grow(bx(&r), 3.0 * s), (radius + 3.0) * s, 2.0 * s, style.accent);
         }
     }
 
-    // Record is the default button, like Copy in the action bar; Cancel is dim
-    let b = bx(&layout.record);
-    let fill = match (menu.pressed == Some(Target::Record), menu.hover == Some(Target::Record)) {
-        (true, _) => style.accent.mix(Color::BLACK, 0.2),
-        (_, true) => style.accent.mix(Color::WHITE, 0.12),
-        _ => style.accent,
-    };
-    canvas.rounded_rect(b, small, fill);
-    centred(canvas, b, "Record", style.text);
-
-    let b = bx(&layout.cancel);
-    let (down, over) = (menu.pressed == Some(Target::Cancel), menu.hover == Some(Target::Cancel));
-    if down {
-        canvas.rounded_rect(b, small, neutral);
-    } else if over {
-        canvas.rounded_rect(b, small, style.hover);
+    // an open chip list
+    if let Some(list) = menu.list() {
+        let b = bx(&list.panel);
+        let r = big * 0.8;
+        if style.shadow {
+            canvas.shadow(b, r, 12.0 * s, 4.0 * s, Color(0, 0, 0, 90));
+        }
+        canvas.rounded_rect(b, r, style.panel.mix(Color::BLACK, 0.15).opaque());
+        canvas.rounded_outline(b, r, s, style.panel_border);
+        let current = menu.selected(list.field);
+        for (i, (rect, text)) in list.rows.iter().zip(menu.options(list.field)).enumerate() {
+            let rb = bx(rect);
+            if menu.list_sel == i {
+                canvas.rounded_rect(rb, 6.0 * s, style.hover);
+            }
+            if i == current {
+                let (kx, ky) = (rb.x + (8.0 + menu::CHECK as f32 / 2.0) * s, rb.y + rb.h / 2.0);
+                icons::paint(canvas, Icon::Check, kx, ky, menu::CHECK as f32 * s, lighter);
+            }
+            let tx = rb.x + (8.0 + menu::CHECK as f32 + 8.0) * s;
+            text_at(canvas, rb, &text, base_px, tx, style.text);
+        }
     }
-    centred(canvas, b, "Cancel", if over || down { style.text } else { style.text_dim });
+
+    // the tooltip of a hovered toggle or chip
+    if let Some(tip) = menu.tip() {
+        let b = bx(&tip.rect);
+        if style.shadow {
+            canvas.shadow(b, small, 8.0 * s, 2.0 * s, Color(0, 0, 0, 80));
+        }
+        canvas.rounded_rect(b, small, style.panel.mix(Color::BLACK, 0.15).opaque());
+        canvas.rounded_outline(b, small, s, style.panel_border);
+        let n = bx(&tip.name_rect);
+        text_at(canvas, n, tip.name, base_px, n.x, style.text);
+        keycap(canvas, &tip.keycap, Some(tip.key));
+    }
 }
 
 /// The baseline that vertically centres capital letters in `b`.
@@ -475,7 +579,7 @@ impl KeyboardHandler for App {
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
 
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
-        if let Some(key) = Self::key_for(event.keysym) {
+        if let Some(key) = Self::key_for(event.keysym, self.shift) {
             self.menu.key_with(key, self.modified);
             self.changed();
         }
@@ -487,6 +591,7 @@ impl KeyboardHandler for App {
 
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, modifiers: Modifiers, _: RawModifiers, _: u32) {
         self.modified = modifiers.ctrl || modifiers.alt || modifiers.logo;
+        self.shift = modifiers.shift;
     }
 }
 
@@ -536,51 +641,69 @@ mod preview {
     use crate::image::Image;
 
     /// Render the menu to PNGs so it can be looked at without opening it:
-    /// NOSHOT_MENU_PREVIEW_OUT=/tmp/claude-1000/menu.png cargo test menu_preview -- --ignored
-    /// writes menu-1x.png, menu-2x.png (defaults) and menu-hover-1x.png,
-    /// menu-hover-2x.png (some options changed, the pointer over a segment).
+    /// cargo test menu_preview -- --ignored
+    /// writes hub-{default,tooltip,list,focus,record-hover}-{1,2}x.png into
+    /// NOSHOT_MENU_PREVIEW_DIR (default /tmp/claude-1000).
     /// NOSHOT_PREVIEW_STYLE=file.toml uses that file's [style].
     #[test]
     #[ignore]
     fn menu_preview() {
-        let Ok(out) = std::env::var("NOSHOT_MENU_PREVIEW_OUT") else { return };
+        let dir = std::path::PathBuf::from(std::env::var("NOSHOT_MENU_PREVIEW_DIR").unwrap_or_else(|_| "/tmp/claude-1000".into()));
         let style = match std::env::var("NOSHOT_PREVIEW_STYLE") {
             Ok(path) => crate::config::load(Some(std::path::Path::new(&path))).unwrap().style,
             Err(_) => Style::default(),
         };
         let font = Font::load(&style.font, style.font_size);
-        let measure = |s: &str| font.as_ref().map_or(s.len() as f64 * 7.0, |f| f.measure(s, f.size) as f64);
-        let out = std::path::PathBuf::from(out);
-        let stem = out.file_stem().unwrap().to_string_lossy().into_owned();
+        let base_px = font.as_ref().map_or(style.font_size, |f| f.size) as f64;
+        let measure = |s: &str, px: f64| font.as_ref().map_or(s.len() as f64 * 7.0, |f| f.measure(s, px as f32) as f64);
+        let centre = |r: &RectF| (r.x + r.w / 2.0, r.y + r.h / 2.0);
 
-        for (name, hovered) in [("", false), ("-hover", true)] {
-            let mut menu = Menu::new(Choices::from_config(&Record::default()), &measure);
-            if hovered {
-                for c in ['a', 'd', 'd', 'q'] {
-                    menu.key(Key::Char(c));
-                }
-                let p = menu.layout().rows[4].segs[0];
-                menu.motion((p.x + 3.0, p.y + 3.0));
-            }
+        let fresh = || Menu::new(Choices::from_config(&Record { audio: true, cursor: true, ..Record::default() }), base_px, &measure);
+        let mut cases: Vec<(&str, Menu)> = vec![("default", fresh())];
+
+        let mut m = fresh();
+        let p = centre(&m.layout().toggles[1].1);
+        m.motion(p);
+        cases.push(("tooltip", m));
+
+        let mut m = fresh();
+        for c in ['d', 'd'] {
+            m.key(Key::Char(c));
+        }
+        let p = centre(&m.layout().chips[0].rect);
+        m.press(p);
+        m.release(p);
+        let p = centre(&m.list().unwrap().rows[3]);
+        m.motion(p);
+        cases.push(("list", m));
+
+        let mut m = fresh();
+        m.key(Key::Tab);
+        m.key(Key::Tab);
+        cases.push(("focus", m));
+
+        let mut m = fresh();
+        let p = centre(&m.layout().record);
+        m.motion(p);
+        cases.push(("record-hover", m));
+
+        for (name, menu) in &cases {
             for scale in [1usize, 2] {
-                let (w, h) = (
-                    (menu.layout().size.0 * scale as f64).round() as usize,
-                    (menu.layout().size.1 * scale as f64).round() as usize,
-                );
+                let (w, h) = ((menu.layout().size.0 * scale as f64).round() as usize, (menu.layout().size.1 * scale as f64).round() as usize);
                 let mut data = vec![0u8; w * h * 4];
                 let mut canvas = Canvas { data: &mut data, width: w, height: h, translucent: true };
-                paint(&mut canvas, &menu, font.as_ref(), &style, scale as f32);
+                paint(&mut canvas, menu, font.as_ref(), &style, scale as f32);
                 // over a wallpaper-ish backdrop, so the shadow and corners show
                 let mut shown = Image::new(w as u32, h as u32);
                 for (i, (d, px)) in shown.data.as_chunks_mut::<4>().0.iter_mut().zip(data.as_chunks::<4>().0).enumerate() {
                     let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
-                    let bg = [(70.0 + 60.0 * y) as u32, (90.0 + 40.0 * x) as u32, (110.0 + 60.0 * (1.0 - y)) as u32];
+                    let bg = [(150.0 - 60.0 * x + 20.0 * y) as u32, (100.0 + 10.0 * x) as u32, (100.0 + 90.0 * x) as u32];
                     for k in 0..3 {
                         d[k] = (px[k] as u32 + bg[k] * (255 - px[3] as u32) / 255).min(255) as u8;
                     }
                     d[3] = 255;
                 }
-                std::fs::write(out.with_file_name(format!("{stem}{name}-{scale}x.png")), shown.to_png().unwrap()).unwrap();
+                std::fs::write(dir.join(format!("hub-{name}-{scale}x.png")), shown.to_png().unwrap()).unwrap();
             }
         }
     }

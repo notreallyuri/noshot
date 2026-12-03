@@ -1,33 +1,63 @@
-//! The record options menu: its values, layout, hit-testing and what clicks
-//! and keys do. Pure logic in logical px relative to the menu's surface
-//! (the panel plus room for its shadow); `menu_wl.rs` shows it and paints it.
+//! The record options menu, "the Hub": its values, layout, hit-testing,
+//! keyboard focus and what clicks and keys do. Pure logic in logical px
+//! relative to the menu's surface (the panel, room below it for the tallest
+//! chip list, and a margin for shadows); `menu_wl.rs` shows and paints it.
+//!
+//! Layout: header ("New recording" and a close button), a body of three
+//! columns (icon toggles, the record button, value chips) and a key-hint
+//! line. A chip opens a list just below it.
 
 use crate::config::{QUALITIES, Record};
 use crate::ui::{Cursor, RectF};
 
-/// Room around the panel for its shadow, logical px.
+/// Margin around the panel (and below the lists) for shadows, logical px.
 pub const SHADOW: f64 = 32.0;
-pub const PAD: f64 = 16.0;
-const TITLE_H: f64 = 20.0;
-const TITLE_GAP: f64 = 8.0;
-pub const ROW_H: f64 = 28.0;
-const ROW_GAP: f64 = 6.0;
-/// Between the label column and the controls.
-const LABEL_GAP: f64 = 18.0;
-/// Between a label and its key.
-const HINT_GAP: f64 = 12.0;
-/// Inset of the segments inside their track.
-pub const TRACK_PAD: f64 = 2.0;
-const SEG_PAD: f64 = 11.0;
-const SEG_MIN_W: f64 = 36.0;
-const SEG_GAP: f64 = 2.0;
-pub const BUTTON_H: f64 = 30.0;
-const BUTTON_PAD_X: f64 = 14.0;
-const BUTTON_MIN_W: f64 = 88.0;
-const BUTTON_GAP: f64 = 8.0;
-const FOOTER_GAP: f64 = 14.0;
+pub const PAD_X: f64 = 16.0;
+pub const PAD_Y: f64 = 14.0;
+const SECTION_GAP: f64 = 14.0;
+pub const HEADER_H: f64 = 24.0;
+pub const CLOSE: f64 = 24.0;
+pub const TOGGLE: f64 = 36.0;
+const TOGGLE_GAP: f64 = 8.0;
+const COLUMN_GAP: f64 = 28.0;
+pub const RECORD: f64 = 64.0;
+const RECORD_GAP: f64 = 8.0;
+pub const LABEL_H: f64 = 18.0;
+pub const KEYCAP_H: f64 = 18.0;
+const KEYCAP_MIN_W: f64 = 18.0;
+const KEYCAP_PAD: f64 = 10.0;
+const KEYCAP_GAP: f64 = 6.0;
+pub const CHIP_H: f64 = 32.0;
+const CHIP_GAP: f64 = 8.0;
+const CHIP_PAD_L: f64 = 10.0;
+const CHIP_PAD_R: f64 = 8.0;
+const CHIP_INNER_GAP: f64 = 6.0;
+pub const CHIP_ICON: f64 = 15.0;
+pub const CHIP_CHEVRON: f64 = 13.0;
+pub const HINT_H: f64 = 14.0;
 
-pub const TITLE: &str = "Recording options";
+// the chip lists
+pub const LIST_PAD: f64 = 6.0;
+pub const ROW_H: f64 = 30.0;
+const LIST_GAP: f64 = 4.0;
+const ROW_PAD_L: f64 = 8.0;
+pub const CHECK: f64 = 14.0;
+const ROW_TEXT_GAP: f64 = 8.0;
+const ROW_PAD_R: f64 = 12.0;
+
+// tooltips
+pub const TIP_H: f64 = 26.0;
+const TIP_PAD: f64 = 8.0;
+const TIP_GAP: f64 = 8.0;
+const TIP_OFFSET: f64 = 6.0;
+
+// text sizes besides the base one (`[style] font_size`), logical px
+pub const HEADER_PX: f64 = 12.0;
+pub const HINT_PX: f64 = 11.0;
+pub const KEY_PX: f64 = 11.0;
+
+pub const TITLE: &str = "New recording";
+pub const HINT: &str = "A M C toggle \u{b7} D F Q change \u{b7} Esc cancel";
 
 const DURATIONS: [u32; 5] = [0, 10, 30, 60, 300];
 const FPS: [u32; 2] = [30, 60];
@@ -82,7 +112,10 @@ pub enum Field {
 
 impl Field {
     pub const ALL: [Field; 6] = [Field::Audio, Field::Mic, Field::Cursor, Field::Duration, Field::Fps, Field::Quality];
+    pub const TOGGLES: [Field; 3] = [Field::Audio, Field::Mic, Field::Cursor];
+    pub const CHIPS: [Field; 3] = [Field::Duration, Field::Fps, Field::Quality];
 
+    /// The tooltip's name for it.
     pub fn label(self) -> &'static str {
         match self {
             Field::Audio => "Desktop audio",
@@ -106,24 +139,77 @@ impl Field {
         }
     }
 
-    fn is_toggle(self) -> bool {
-        matches!(self, Field::Audio | Field::Mic | Field::Cursor)
+    fn index(self) -> usize {
+        Field::ALL.iter().position(|&f| f == self).unwrap()
     }
 }
 
-/// Something that can be clicked.
+/// Something that can be clicked or focused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
-    /// option `index` of a field
-    Seg(Field, usize),
+    Toggle(Field),
+    Chip(Field),
     Record,
-    Cancel,
+    Close,
+    /// row `index` of the open chip list
+    Option(usize),
+}
+
+/// Tab order.
+const FOCUS_ORDER: [Target; 8] = [
+    Target::Toggle(Field::Audio),
+    Target::Toggle(Field::Mic),
+    Target::Toggle(Field::Cursor),
+    Target::Record,
+    Target::Chip(Field::Duration),
+    Target::Chip(Field::Fps),
+    Target::Chip(Field::Quality),
+    Target::Close,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Where an arrow key moves the focus ring from `t`.
+fn neighbour(t: Target, dir: Dir) -> Option<Target> {
+    use Dir::*;
+    use Field::*;
+    use Target::*;
+    Some(match (t, dir) {
+        (Toggle(Audio), Down) => Toggle(Mic),
+        (Toggle(Mic), Down) => Toggle(Cursor),
+        (Toggle(Mic), Up) => Toggle(Audio),
+        (Toggle(Cursor), Up) => Toggle(Mic),
+        (Toggle(_), Right) => Record,
+        (Record, Left) => Toggle(Mic),
+        (Record, Right) => Chip(Fps),
+        (Record, Up) => Close,
+        (Chip(Duration), Down) => Chip(Fps),
+        (Chip(Fps), Down) => Chip(Quality),
+        (Chip(Fps), Up) => Chip(Duration),
+        (Chip(Quality), Up) => Chip(Fps),
+        (Chip(Duration), Up) => Close,
+        (Chip(_), Left) => Record,
+        (Close, Down) => Chip(Duration),
+        (Close, Left) => Record,
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Key {
     Enter,
     Escape,
+    Space,
+    Tab,
+    /// Shift+Tab
+    BackTab,
+    Arrow(Dir),
     /// a letter, any case
     Char(char),
 }
@@ -135,13 +221,12 @@ pub enum Outcome {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct RowLayout {
+pub struct ChipLayout {
     pub field: Field,
-    pub label: RectF,
-    /// the key, right-aligned at the end of the label column
-    pub hint: RectF,
-    pub track: RectF,
-    pub segs: Vec<RectF>,
+    pub rect: RectF,
+    pub icon: RectF,
+    pub text: RectF,
+    pub chevron: RectF,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -149,10 +234,33 @@ pub struct Layout {
     /// the whole surface
     pub size: (f64, f64),
     pub panel: RectF,
-    pub title: RectF,
-    pub rows: Vec<RowLayout>,
-    pub cancel: RectF,
+    pub header: RectF,
+    pub close: RectF,
+    pub toggles: Vec<(Field, RectF)>,
+    /// the record button's bounding box (a circle)
     pub record: RectF,
+    pub record_label: RectF,
+    pub keycap: RectF,
+    pub chips: Vec<ChipLayout>,
+    pub hint: RectF,
+}
+
+/// An open chip list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListLayout {
+    pub field: Field,
+    pub panel: RectF,
+    pub rows: Vec<RectF>,
+}
+
+/// The tooltip of a hovered toggle or chip: a box with its name and key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tip {
+    pub rect: RectF,
+    pub name: &'static str,
+    pub name_rect: RectF,
+    pub key: char,
+    pub keycap: RectF,
 }
 
 pub struct Menu {
@@ -160,16 +268,25 @@ pub struct Menu {
     durations: Vec<u32>,
     fps: Vec<u32>,
     layout: Layout,
+    /// widest option text per field, for the lists
+    option_w: [f64; 6],
+    /// width of each field's tooltip text: name, key
+    tip_w: [(f64, f64); 6],
     pub hover: Option<Target>,
     pub pressed: Option<Target>,
+    /// the keyboard focus ring; None until the first navigation key
+    pub focus: Option<Target>,
+    /// the chip whose list is open, and its highlighted row
+    pub open: Option<Field>,
+    pub list_sel: usize,
     pub outcome: Option<Outcome>,
 }
 
 fn duration_label(secs: u32) -> String {
     match secs {
         0 => "Off".into(),
-        s if s % 3600 == 0 => format!("{}h", s / 3600),
-        s if s % 60 == 0 => format!("{}m", s / 60),
+        s if s % 3600 == 0 => format!("{} h", s / 3600),
+        s if s % 60 == 0 => format!("{} min", s / 60),
         s => format!("{s}s"),
     }
 }
@@ -199,9 +316,18 @@ fn inside(r: &RectF, (x, y): (f64, f64)) -> bool {
     x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
 }
 
+fn rect(x: f64, y: f64, w: f64, h: f64) -> RectF {
+    RectF { x, y, w, h }
+}
+
+fn keycap_w(measure: &dyn Fn(&str, f64) -> f64, key: &str) -> f64 {
+    (measure(key, KEY_PX) + KEYCAP_PAD).ceil().max(KEYCAP_MIN_W)
+}
+
 impl Menu {
-    /// `measure` gives the width of a text in logical px.
-    pub fn new(choices: Choices, measure: &dyn Fn(&str) -> f64) -> Self {
+    /// `base_px` is the text size (`[style] font_size`); `measure` gives the
+    /// width of a text at a size, in logical px.
+    pub fn new(choices: Choices, base_px: f64, measure: &dyn Fn(&str, f64) -> f64) -> Self {
         let durations = with_value(&DURATIONS, choices.duration);
         let fps = with_value(&FPS, choices.fps);
         let mut menu = Self {
@@ -210,17 +336,30 @@ impl Menu {
             fps,
             layout: Layout {
                 size: (0.0, 0.0),
-                panel: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
-                title: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
-                rows: Vec::new(),
-                cancel: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
-                record: RectF { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+                panel: rect(0.0, 0.0, 0.0, 0.0),
+                header: rect(0.0, 0.0, 0.0, 0.0),
+                close: rect(0.0, 0.0, 0.0, 0.0),
+                toggles: Vec::new(),
+                record: rect(0.0, 0.0, 0.0, 0.0),
+                record_label: rect(0.0, 0.0, 0.0, 0.0),
+                keycap: rect(0.0, 0.0, 0.0, 0.0),
+                chips: Vec::new(),
+                hint: rect(0.0, 0.0, 0.0, 0.0),
             },
+            option_w: [0.0; 6],
+            tip_w: [(0.0, 0.0); 6],
             hover: None,
             pressed: None,
+            focus: None,
+            open: None,
+            list_sel: 0,
             outcome: None,
         };
-        menu.layout = menu.compute_layout(measure);
+        for f in Field::ALL {
+            menu.option_w[f.index()] = menu.options(f).iter().map(|o| measure(o, base_px)).fold(0.0, f64::max);
+            menu.tip_w[f.index()] = (measure(f.label(), base_px).ceil(), keycap_w(measure, &f.key().to_string()));
+        }
+        menu.layout = menu.compute_layout(base_px, measure);
         menu
     }
 
@@ -233,142 +372,207 @@ impl Menu {
         &self.choices
     }
 
-    /// The labels of a field's segments.
+    /// The labels of a chip's options (a toggle has none).
     pub fn options(&self, field: Field) -> Vec<String> {
         match field {
-            f if f.is_toggle() => vec!["Off".into(), "On".into()],
             Field::Duration => self.durations.iter().map(|&d| duration_label(d)).collect(),
-            Field::Fps => self.fps.iter().map(|f| f.to_string()).collect(),
-            _ => QUALITIES.iter().map(|q| quality_label(q).to_string()).collect(),
+            Field::Fps => self.fps.iter().map(|f| format!("{f} fps")).collect(),
+            Field::Quality => QUALITIES.iter().map(|q| quality_label(q).to_string()).collect(),
+            _ => Vec::new(),
         }
     }
 
+    /// Whether a toggle is on.
+    pub fn is_on(&self, field: Field) -> bool {
+        match field {
+            Field::Audio => self.choices.audio,
+            Field::Mic => self.choices.mic,
+            Field::Cursor => self.choices.cursor,
+            _ => false,
+        }
+    }
+
+    /// Index of the current option of a chip.
     pub fn selected(&self, field: Field) -> usize {
         let c = &self.choices;
         match field {
-            Field::Audio => c.audio as usize,
-            Field::Mic => c.mic as usize,
-            Field::Cursor => c.cursor as usize,
             Field::Duration => self.durations.iter().position(|&d| d == c.duration).unwrap_or(0),
             Field::Fps => self.fps.iter().position(|&f| f == c.fps).unwrap_or(0),
             Field::Quality => QUALITIES.iter().position(|q| *q == c.quality).unwrap_or(2),
+            _ => 0,
         }
     }
 
-    /// Whether option `index` of `field` means "nothing happens": drawn
-    /// neutral rather than in the accent colour.
-    pub fn is_off(&self, field: Field, index: usize) -> bool {
-        (field.is_toggle() || field == Field::Duration) && index == 0
+    /// The text a chip shows.
+    pub fn value_label(&self, field: Field) -> String {
+        self.options(field).swap_remove(self.selected(field))
     }
 
     fn select(&mut self, field: Field, index: usize) {
         let c = &mut self.choices;
         match field {
-            Field::Audio => c.audio = index == 1,
-            Field::Mic => c.mic = index == 1,
-            Field::Cursor => c.cursor = index == 1,
             Field::Duration => c.duration = self.durations[index],
             Field::Fps => c.fps = self.fps[index],
             Field::Quality => c.quality = QUALITIES[index].to_string(),
+            _ => {}
         }
     }
 
     /// The key's action: toggle, or step to the next option.
     fn step(&mut self, field: Field) {
-        let n = self.options(field).len();
-        self.select(field, (self.selected(field) + 1) % n);
+        match field {
+            Field::Audio => self.choices.audio = !self.choices.audio,
+            Field::Mic => self.choices.mic = !self.choices.mic,
+            Field::Cursor => self.choices.cursor = !self.choices.cursor,
+            _ => {
+                let n = self.options(field).len();
+                self.select(field, (self.selected(field) + 1) % n);
+            }
+        }
     }
 
-    fn compute_layout(&self, measure: &dyn Fn(&str) -> f64) -> Layout {
-        let rect = |x, y, w, h| RectF { x, y, w, h };
-        let label_w = Field::ALL.iter().map(|f| measure(f.label())).fold(0.0, f64::max);
-        let hint_w = Field::ALL.iter().map(|f| measure(&f.key().to_string())).fold(0.0, f64::max);
-        let label_col = (label_w + HINT_GAP + hint_w).ceil();
+    fn compute_layout(&self, base_px: f64, measure: &dyn Fn(&str, f64) -> f64) -> Layout {
+        // columns
+        let chip_value_w = Field::CHIPS.iter().map(|f| self.option_w[f.index()]).fold(0.0, f64::max);
+        let chip_w = (CHIP_PAD_L + CHIP_ICON + CHIP_INNER_GAP + chip_value_w + CHIP_INNER_GAP + CHIP_CHEVRON + CHIP_PAD_R).ceil();
+        let label_w = measure("Record", base_px).ceil();
+        let cap_w = keycap_w(measure, "\u{21b5}");
+        let label_row_w = label_w + KEYCAP_GAP + cap_w;
+        let centre_w = RECORD.max(label_row_w);
 
-        // every segment in a row is as wide as its widest text
-        let seg_w: Vec<f64> = Field::ALL
-            .iter()
-            .map(|&f| {
-                let widest = self.options(f).iter().map(|o| measure(o)).fold(0.0, f64::max);
-                (widest + 2.0 * SEG_PAD).ceil().max(SEG_MIN_W)
-            })
-            .collect();
-        let track_w = |i: usize| {
-            let n = self.options(Field::ALL[i]).len() as f64;
-            n * seg_w[i] + (n - 1.0) * SEG_GAP + 2.0 * TRACK_PAD
-        };
-        let controls_w = (0..Field::ALL.len()).map(track_w).fold(0.0, f64::max);
+        let toggles_h = 3.0 * TOGGLE + 2.0 * TOGGLE_GAP;
+        let chips_h = 3.0 * CHIP_H + 2.0 * CHIP_GAP;
+        let centre_h = RECORD + RECORD_GAP + LABEL_H;
+        let body_h = toggles_h.max(chips_h).max(centre_h);
+        let body_w = TOGGLE + COLUMN_GAP + centre_w + COLUMN_GAP + chip_w;
 
-        let button_w = |text: &str| (measure(text) + 2.0 * BUTTON_PAD_X).ceil().max(BUTTON_MIN_W);
-        let buttons_w = button_w("Cancel") + BUTTON_GAP + button_w("Record");
-        let controls_x = label_col + LABEL_GAP;
-        let inner_w = (controls_x + controls_w).max(buttons_w);
-        let panel_w = (inner_w + 2.0 * PAD).ceil();
-        let rows_h = Field::ALL.len() as f64 * ROW_H + (Field::ALL.len() - 1) as f64 * ROW_GAP;
-        let panel_h = PAD + TITLE_H + TITLE_GAP + rows_h + FOOTER_GAP + BUTTON_H + PAD;
+        let header_w = measure(TITLE, HEADER_PX).ceil() + CLOSE;
+        let hint_w = measure(HINT, HINT_PX).ceil();
+        let panel_w = (body_w.max(hint_w).max(header_w) + 2.0 * PAD_X).ceil();
+        let panel_h = PAD_Y + HEADER_H + SECTION_GAP + body_h + SECTION_GAP + HINT_H + PAD_Y;
 
         let (px, py) = (SHADOW, SHADOW);
-        let right = px + panel_w - PAD;
-        let mut y = py + PAD;
-        let title = rect(px + PAD, y, panel_w - 2.0 * PAD, TITLE_H);
-        y += TITLE_H + TITLE_GAP;
+        let right = px + panel_w - PAD_X;
+        let mut y = py + PAD_Y;
+        let header = rect(px + PAD_X, y, measure(TITLE, HEADER_PX).ceil(), HEADER_H);
+        let close = rect(right - CLOSE, y, CLOSE, CLOSE);
+        y += HEADER_H + SECTION_GAP;
+        let body_y = y;
+        let body_x = px + (panel_w - body_w) / 2.0;
 
-        let mut rows = Vec::new();
-        for (i, &field) in Field::ALL.iter().enumerate() {
-            let n = self.options(field).len();
-            let tw = track_w(i);
-            let track = rect(px + PAD + controls_x, y, tw, ROW_H);
-            let segs = (0..n)
-                .map(|k| {
-                    rect(
-                        track.x + TRACK_PAD + k as f64 * (seg_w[i] + SEG_GAP),
-                        y + TRACK_PAD,
-                        seg_w[i],
-                        ROW_H - 2.0 * TRACK_PAD,
-                    )
-                })
-                .collect();
-            rows.push(RowLayout {
-                field,
-                label: rect(px + PAD, y, label_w.ceil(), ROW_H),
-                hint: rect(px + PAD + label_col - hint_w.ceil(), y, hint_w.ceil(), ROW_H),
-                track,
-                segs,
-            });
-            y += ROW_H + ROW_GAP;
-        }
-        y += FOOTER_GAP - ROW_GAP;
+        let col_y = |h: f64| body_y + (body_h - h) / 2.0;
+        let toggles = Field::TOGGLES
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| (f, rect(body_x, col_y(toggles_h) + i as f64 * (TOGGLE + TOGGLE_GAP), TOGGLE, TOGGLE)))
+            .collect();
 
-        let (rw, cw) = (button_w("Record"), button_w("Cancel"));
-        let record = rect(right - rw, y, rw, BUTTON_H);
-        let cancel = rect(record.x - BUTTON_GAP - cw, y, cw, BUTTON_H);
+        let centre_x = body_x + TOGGLE + COLUMN_GAP;
+        let centre_mid = centre_x + centre_w / 2.0;
+        let cy0 = col_y(centre_h);
+        let record = rect(centre_mid - RECORD / 2.0, cy0, RECORD, RECORD);
+        let label_y = cy0 + RECORD + RECORD_GAP;
+        let label_x = centre_mid - label_row_w / 2.0;
+        let record_label = rect(label_x, label_y, label_w, LABEL_H);
+        let keycap = rect(label_x + label_w + KEYCAP_GAP, label_y, cap_w, KEYCAP_H);
 
-        Layout {
+        let chips_x = centre_x + centre_w + COLUMN_GAP;
+        let chips = Field::CHIPS
+            .iter()
+            .enumerate()
+            .map(|(i, &field)| {
+                let r = rect(chips_x, col_y(chips_h) + i as f64 * (CHIP_H + CHIP_GAP), chip_w, CHIP_H);
+                let icon = rect(r.x + CHIP_PAD_L, r.y + (CHIP_H - CHIP_ICON) / 2.0, CHIP_ICON, CHIP_ICON);
+                let chevron = rect(r.x + r.w - CHIP_PAD_R - CHIP_CHEVRON, r.y + (CHIP_H - CHIP_CHEVRON) / 2.0, CHIP_CHEVRON, CHIP_CHEVRON);
+                let tx = icon.x + CHIP_ICON + CHIP_INNER_GAP;
+                let text = rect(tx, r.y, chevron.x - CHIP_INNER_GAP - tx, CHIP_H);
+                ChipLayout { field, rect: r, icon, text, chevron }
+            })
+            .collect();
+        y = body_y + body_h + SECTION_GAP;
+        let hint = rect(px + PAD_X, y, hint_w, HINT_H);
+
+        let mut layout = Layout {
             size: (panel_w + 2.0 * SHADOW, panel_h + 2.0 * SHADOW),
             panel: rect(px, py, panel_w, panel_h),
-            title,
-            rows,
-            cancel,
+            header,
+            close,
+            toggles,
             record,
+            record_label,
+            keycap,
+            chips,
+            hint,
+        };
+        // room below for the tallest list, so it never needs a bigger surface
+        let lowest = Field::CHIPS.iter().map(|&f| self.list_in(&layout, f).panel).map(|p| p.y + p.h).fold(0.0, f64::max);
+        layout.size.1 = layout.size.1.max(lowest + SHADOW);
+        layout
+    }
+
+    fn list_in(&self, layout: &Layout, field: Field) -> ListLayout {
+        let chip = layout.chips.iter().find(|c| c.field == field).expect("a chip").rect;
+        let n = self.options(field).len() as f64;
+        let need = LIST_PAD * 2.0 + ROW_PAD_L + CHECK + ROW_TEXT_GAP + self.option_w[field.index()].ceil() + ROW_PAD_R;
+        let w = chip.w.max(need);
+        let panel = rect(chip.x, chip.y + chip.h + LIST_GAP, w, 2.0 * LIST_PAD + n * ROW_H);
+        let rows = (0..n as usize).map(|i| rect(panel.x + LIST_PAD, panel.y + LIST_PAD + i as f64 * ROW_H, w - 2.0 * LIST_PAD, ROW_H)).collect();
+        ListLayout { field, panel, rows }
+    }
+
+    /// The open list's geometry.
+    pub fn list(&self) -> Option<ListLayout> {
+        self.open.map(|f| self.list_in(&self.layout, f))
+    }
+
+    /// The tooltip to show: for a hovered toggle or chip (not one whose list
+    /// is open), just below it.
+    pub fn tip(&self) -> Option<Tip> {
+        let (field, anchor, right_aligned) = match self.hover? {
+            Target::Toggle(f) => (f, self.layout.toggles.iter().find(|t| t.0 == f)?.1, false),
+            Target::Chip(f) if self.open != Some(f) => (f, self.layout.chips.iter().find(|c| c.field == f)?.rect, true),
+            _ => return None,
+        };
+        if self.open.is_some() {
+            return None;
         }
+        let (name_w, cap_w) = self.tip_w[field.index()];
+        let w = TIP_PAD + name_w + TIP_GAP + cap_w + TIP_PAD;
+        let x = if right_aligned { anchor.x + anchor.w - w } else { anchor.x };
+        let (lo, hi) = (SHADOW / 2.0, self.layout.size.0 - SHADOW / 2.0 - w);
+        let x = x.clamp(lo, hi.max(lo));
+        let y = anchor.y + anchor.h + TIP_OFFSET;
+        Some(Tip {
+            rect: rect(x, y, w, TIP_H),
+            name: field.label(),
+            name_rect: rect(x + TIP_PAD, y, name_w, TIP_H),
+            key: field.key(),
+            keycap: rect(x + TIP_PAD + name_w + TIP_GAP, y + (TIP_H - KEYCAP_H) / 2.0, cap_w, KEYCAP_H),
+        })
+    }
+
+    fn in_list(&self, p: (f64, f64)) -> bool {
+        self.list().is_some_and(|l| inside(&l.panel, p))
     }
 
     pub fn hit(&self, p: (f64, f64)) -> Option<Target> {
+        if let Some(list) = self.list()
+            && inside(&list.panel, p)
+        {
+            return list.rows.iter().position(|r| inside(r, p)).map(Target::Option);
+        }
         let l = &self.layout;
-        if inside(&l.record, p) {
+        let (cx, cy) = (l.record.x + RECORD / 2.0, l.record.y + RECORD / 2.0);
+        if (p.0 - cx).hypot(p.1 - cy) <= RECORD / 2.0 {
             return Some(Target::Record);
         }
-        if inside(&l.cancel, p) {
-            return Some(Target::Cancel);
+        if inside(&l.close, p) {
+            return Some(Target::Close);
         }
-        l.rows.iter().find_map(|row| {
-            // a segment's hit area spans the whole row, so the gaps between
-            // segments and the track's padding are not dead spots
-            let k = row.segs.iter().position(|s| {
-                p.0 >= s.x - SEG_GAP / 2.0 && p.0 < s.x + s.w + SEG_GAP / 2.0 && p.1 >= row.track.y && p.1 < row.track.y + row.track.h
-            })?;
-            Some(Target::Seg(row.field, k))
-        })
+        if let Some((f, _)) = l.toggles.iter().find(|(_, r)| inside(r, p)) {
+            return Some(Target::Toggle(*f));
+        }
+        l.chips.iter().find(|c| inside(&c.rect, p)).map(|c| Target::Chip(c.field))
     }
 
     pub fn cursor(&self) -> Cursor {
@@ -377,6 +581,9 @@ impl Menu {
 
     pub fn motion(&mut self, p: (f64, f64)) {
         self.hover = self.hit(p);
+        if let Some(Target::Option(i)) = self.hover {
+            self.list_sel = i;
+        }
     }
 
     pub fn leave(&mut self) {
@@ -385,8 +592,15 @@ impl Menu {
     }
 
     pub fn press(&mut self, p: (f64, f64)) {
-        self.hover = self.hit(p);
+        self.motion(p);
+        self.focus = None;
         self.pressed = self.hover;
+        // a click anywhere else closes an open list (and does nothing more)
+        if self.open.is_some() && !matches!(self.hover, Some(Target::Option(_) | Target::Chip(_))) && !self.in_list(p) {
+            self.open = None;
+            self.pressed = None;
+            self.hover = self.hit(p);
+        }
     }
 
     /// Letting go on the control that was pressed activates it.
@@ -401,11 +615,28 @@ impl Menu {
         }
     }
 
+    fn open_list(&mut self, field: Field) {
+        self.open = Some(field);
+        self.list_sel = self.selected(field);
+    }
+
     fn activate(&mut self, target: Target) {
         match target {
-            Target::Seg(field, i) => self.select(field, i),
+            Target::Toggle(f) => self.step(f),
+            Target::Chip(f) => {
+                if self.open == Some(f) {
+                    self.open = None;
+                } else {
+                    self.open_list(f);
+                }
+            }
+            Target::Option(i) => {
+                if let Some(f) = self.open.take() {
+                    self.select(f, i);
+                }
+            }
             Target::Record => self.outcome = Some(Outcome::Record(self.choices.clone())),
-            Target::Cancel => self.outcome = Some(Outcome::Cancel),
+            Target::Close => self.outcome = Some(Outcome::Cancel),
         }
     }
 
@@ -415,17 +646,60 @@ impl Menu {
     }
 
     /// `modified`: Ctrl, Alt or Super is held. Then letters are not ours
-    /// (Ctrl+C must not toggle the cursor); Enter and Escape still work.
+    /// (Ctrl+C must not toggle the cursor); the other keys still work.
     pub fn key_with(&mut self, key: Key, modified: bool) {
+        if let Some(field) = self.open {
+            self.list_key(field, key);
+            return;
+        }
         match key {
             Key::Char(_) if modified => {}
-            Key::Enter => self.activate(Target::Record),
-            Key::Escape => self.activate(Target::Cancel),
+            Key::Enter => match self.focus {
+                Some(t) => self.activate(t),
+                None => self.activate(Target::Record),
+            },
+            Key::Space => {
+                if let Some(t) = self.focus {
+                    self.activate(t);
+                }
+            }
+            Key::Escape => self.activate(Target::Close),
+            Key::Tab => self.tab(1),
+            Key::BackTab => self.tab(-1),
+            Key::Arrow(dir) => {
+                self.focus = Some(match self.focus {
+                    None => Target::Record,
+                    Some(t) => neighbour(t, dir).unwrap_or(t),
+                })
+            }
             Key::Char(c) => {
                 if let Some(field) = Field::ALL.into_iter().find(|f| f.key().eq_ignore_ascii_case(&c)) {
                     self.step(field);
                 }
             }
+        }
+    }
+
+    fn tab(&mut self, by: isize) {
+        let n = FOCUS_ORDER.len() as isize;
+        let i = match self.focus.and_then(|t| FOCUS_ORDER.iter().position(|&o| o == t)) {
+            Some(i) => (i as isize + by).rem_euclid(n),
+            None if by > 0 => 0,
+            None => n - 1,
+        };
+        self.focus = Some(FOCUS_ORDER[i as usize]);
+    }
+
+    /// Keys while a list is open: it is modal.
+    fn list_key(&mut self, field: Field, key: Key) {
+        let n = self.options(field).len();
+        match key {
+            Key::Escape => self.open = None,
+            Key::Arrow(Dir::Up) => self.list_sel = (self.list_sel + n - 1) % n,
+            Key::Arrow(Dir::Down) => self.list_sel = (self.list_sel + 1) % n,
+            Key::Enter | Key::Space => self.activate(Target::Option(self.list_sel)),
+            Key::Tab | Key::BackTab => self.open = None,
+            _ => {}
         }
     }
 
@@ -438,12 +712,12 @@ impl Menu {
 mod tests {
     use super::*;
 
-    fn measure(s: &str) -> f64 {
-        s.chars().count() as f64 * 7.0
+    fn measure(s: &str, px: f64) -> f64 {
+        s.chars().count() as f64 * px * 0.55
     }
 
     fn menu() -> Menu {
-        Menu::new(Choices::from_config(&Record::default()), &measure)
+        Menu::new(Choices::from_config(&Record::default()), 13.0, &measure)
     }
 
     fn centre(r: &RectF) -> (f64, f64) {
@@ -455,14 +729,12 @@ mod tests {
         m.release(p);
     }
 
-    fn click_seg(m: &mut Menu, field: Field, i: usize) {
-        let p = seg_centre(m, field, i);
-        click(m, p);
+    fn toggle_rect(m: &Menu, f: Field) -> RectF {
+        m.layout().toggles.iter().find(|t| t.0 == f).unwrap().1
     }
 
-    fn seg_centre(m: &Menu, field: Field, i: usize) -> (f64, f64) {
-        let row = m.layout().rows.iter().find(|r| r.field == field).unwrap();
-        centre(&row.segs[i])
+    fn chip(m: &Menu, f: Field) -> &ChipLayout {
+        m.layout().chips.iter().find(|c| c.field == f).unwrap()
     }
 
     fn contains(outer: &RectF, r: &RectF) -> bool {
@@ -476,26 +748,28 @@ mod tests {
     #[test]
     fn starts_from_the_config() {
         let rec = Record { audio: true, mic: false, cursor: false, duration: 30, fps: 30, quality: "high".into(), ..Record::default() };
-        let m = Menu::new(Choices::from_config(&rec), &measure);
+        let m = Menu::new(Choices::from_config(&rec), 13.0, &measure);
         let c = m.choices();
         assert_eq!((c.audio, c.mic, c.cursor, c.duration, c.fps, c.quality.as_str()), (true, false, false, 30, 30, "high"));
-        assert_eq!(m.selected(Field::Audio), 1);
-        assert_eq!(m.selected(Field::Cursor), 0);
+        assert!(m.is_on(Field::Audio) && !m.is_on(Field::Mic) && !m.is_on(Field::Cursor));
         assert_eq!(m.selected(Field::Duration), 2);
         assert_eq!(m.selected(Field::Fps), 0);
         assert_eq!(m.selected(Field::Quality), 1);
+        assert_eq!((m.value_label(Field::Duration), m.value_label(Field::Fps), m.value_label(Field::Quality)), ("30s".into(), "30 fps".into(), "High".into()));
         // defaults
         let d = menu();
         assert_eq!(d.choices(), &Choices::from_config(&Record::default()));
-        assert_eq!((d.selected(Field::Fps), d.selected(Field::Quality), d.selected(Field::Duration)), (1, 2, 0));
+        assert_eq!((d.value_label(Field::Duration), d.value_label(Field::Fps), d.value_label(Field::Quality)), ("Off".into(), "60 fps".into(), "Very high".into()));
+        assert_eq!(d.focus, None);
+        assert_eq!(d.open, None);
     }
 
     #[test]
     fn unusual_config_values_become_choices() {
         let rec = Record { duration: 45, fps: 144, ..Record::default() };
-        let m = Menu::new(Choices::from_config(&rec), &measure);
-        assert_eq!(m.options(Field::Duration), ["Off", "10s", "30s", "45s", "1m", "5m"]);
-        assert_eq!(m.options(Field::Fps), ["30", "60", "144"]);
+        let m = Menu::new(Choices::from_config(&rec), 13.0, &measure);
+        assert_eq!(m.options(Field::Duration), ["Off", "10s", "30s", "45s", "1 min", "5 min"]);
+        assert_eq!(m.options(Field::Fps), ["30 fps", "60 fps", "144 fps"]);
         assert_eq!(m.choices().duration, 45);
         assert_eq!(m.options(Field::Quality), ["Medium", "High", "Very high", "Ultra"]);
     }
@@ -505,96 +779,237 @@ mod tests {
         let m = menu();
         let l = m.layout();
         assert_eq!(l.panel.x, SHADOW);
-        assert_eq!(l.size, (l.panel.w + 2.0 * SHADOW, l.panel.h + 2.0 * SHADOW));
-        let mut boxes = vec![l.title, l.cancel, l.record];
-        for row in &l.rows {
-            boxes.extend([row.label, row.hint, row.track]);
-            // label, key and track share a row without touching
-            assert!(!overlap(&row.label, &row.hint), "{:?}", row.field);
-            assert!(!overlap(&row.hint, &row.track), "{:?}", row.field);
-            assert!(!overlap(&row.label, &row.track), "{:?}", row.field);
-            for s in &row.segs {
-                assert!(contains(&row.track, s));
+        assert!(l.size.0 == l.panel.w + 2.0 * SHADOW && l.size.1 >= l.panel.h + 2.0 * SHADOW);
+        let mut boxes = vec![l.header, l.close, l.record, l.record_label, l.keycap, l.hint];
+        boxes.extend(l.toggles.iter().map(|t| t.1));
+        for c in &l.chips {
+            boxes.push(c.rect);
+            for inner in [c.icon, c.text, c.chevron] {
+                assert!(contains(&c.rect, &inner), "{inner:?} not in chip {:?}", c.rect);
             }
-            for pair in row.segs.windows(2) {
-                assert!(!overlap(&pair[0], &pair[1]));
-            }
+            assert!(!overlap(&c.icon, &c.text) && !overlap(&c.text, &c.chevron));
         }
         for b in &boxes {
             assert!(contains(&l.panel, b), "{b:?} not in {:?}", l.panel);
         }
-        // nothing but the row contents shares space with anything else
         for (i, a) in boxes.iter().enumerate() {
             for b in &boxes[i + 1..] {
-                let same_row = l.rows.iter().any(|r| [r.label, r.hint, r.track].contains(a) && [r.label, r.hint, r.track].contains(b));
-                if !same_row {
-                    assert!(!overlap(a, b), "{a:?} overlaps {b:?}");
-                }
+                assert!(!overlap(a, b), "{a:?} overlaps {b:?}");
             }
         }
-        assert!(l.cancel.x + l.cancel.w < l.record.x);
-        // the controls start at one column, after the widest label and key
-        let col = l.rows[0].track.x;
-        let widest_label_end = l.rows.iter().map(|r| r.hint.x + r.hint.w).fold(0.0, f64::max);
-        assert!(col > widest_label_end);
-        for row in &l.rows {
-            assert!((row.track.x - col).abs() < 1e-9, "{:?}", row.field);
-        }
-        // the panel is as wide as its widest row, plus the padding
-        let rightmost = l.rows.iter().map(|r| r.track.x + r.track.w).fold(0.0, f64::max);
-        let buttons_right = l.record.x + l.record.w;
-        assert!((l.panel.x + l.panel.w - PAD - rightmost.max(buttons_right)).abs() < 1.0);
-        assert!(buttons_right <= l.panel.x + l.panel.w - PAD + 1e-9);
+        // padding: left and right 16, top 14, bottom 14
+        assert_eq!(l.header.x - l.panel.x, PAD_X);
+        assert_eq!(l.panel.x + l.panel.w - (l.close.x + l.close.w), PAD_X);
+        assert_eq!(l.header.y - l.panel.y, PAD_Y);
+        assert_eq!(l.panel.y + l.panel.h - (l.hint.y + l.hint.h), PAD_Y);
     }
 
     #[test]
-    fn clicking_a_segment_selects_it() {
+    fn columns_are_centred_and_chips_equally_wide() {
+        let m = menu();
+        let l = m.layout();
+        // the body (toggles .. chips) sits centred in the panel
+        let left = l.toggles[0].1.x - l.panel.x;
+        let right = l.panel.x + l.panel.w - (l.chips[0].rect.x + l.chips[0].rect.w);
+        assert!((left - right).abs() < 1e-9, "{left} vs {right}");
+        // the record button is centred in its column and the label under it
+        let mid = l.record.x + l.record.w / 2.0;
+        let label_mid = (l.record_label.x + l.keycap.x + l.keycap.w) / 2.0;
+        assert!((mid - label_mid).abs() < 1e-9);
+        // the three chips share a width and are 8 apart
+        for c in &l.chips {
+            assert_eq!(c.rect.w, l.chips[0].rect.w);
+            assert_eq!(c.rect.h, CHIP_H);
+        }
+        assert_eq!(l.chips[1].rect.y - (l.chips[0].rect.y + CHIP_H), 8.0);
+        assert_eq!(l.toggles[1].1.y - (l.toggles[0].1.y + TOGGLE), 8.0);
+        // every column is centred vertically on the same line
+        let col_mid = |top: f64, bottom: f64| (top + bottom) / 2.0;
+        let t = col_mid(l.toggles[0].1.y, l.toggles[2].1.y + TOGGLE);
+        let c = col_mid(l.chips[0].rect.y, l.chips[2].rect.y + CHIP_H);
+        let r = col_mid(l.record.y, l.record_label.y + LABEL_H);
+        assert!((t - c).abs() < 1e-9 && (t - r).abs() < 1e-9);
+        // columns are at least 28 apart, and the same on both sides of the button
+        let (gl, gr) = (l.record.x - (l.toggles[0].1.x + TOGGLE), l.chips[0].rect.x - (l.record.x + RECORD));
+        assert!(gl >= COLUMN_GAP && (gl - gr).abs() < 1e-9, "{gl} {gr}");
+    }
+
+    #[test]
+    fn surface_has_room_for_every_list() {
+        let m = menu();
+        for f in Field::CHIPS {
+            let list = m.list_in(m.layout(), f);
+            assert!(list.panel.y + list.panel.h + SHADOW <= m.layout().size.1 + 1e-9, "{f:?}");
+            assert!(list.panel.x + list.panel.w + SHADOW / 2.0 <= m.layout().size.0, "{f:?}");
+            for r in &list.rows {
+                assert!(contains(&list.panel, r));
+            }
+            for pair in list.rows.windows(2) {
+                assert!(!overlap(&pair[0], &pair[1]));
+            }
+            assert!(list.panel.w >= chip(&m, f).rect.w);
+        }
+    }
+
+    #[test]
+    fn hit_tests() {
+        let m = menu();
+        let l = m.layout();
+        assert_eq!(m.hit(centre(&l.record)), Some(Target::Record));
+        // the record button is round: its box corner is not it
+        assert_eq!(m.hit((l.record.x + 1.0, l.record.y + 1.0)), None);
+        assert_eq!(m.hit(centre(&l.close)), Some(Target::Close));
+        for (f, r) in &l.toggles {
+            assert_eq!(m.hit(centre(r)), Some(Target::Toggle(*f)));
+        }
+        for c in &l.chips {
+            assert_eq!(m.hit(centre(&c.rect)), Some(Target::Chip(c.field)));
+            assert_eq!(m.hit(centre(&c.chevron)), Some(Target::Chip(c.field)));
+        }
+        assert_eq!(m.hit((1.0, 1.0)), None);
+        assert_eq!(m.hit(centre(&l.header)), None);
+        assert_eq!(m.hit(centre(&l.hint)), None);
+    }
+
+    #[test]
+    fn clicking_toggles() {
         let mut m = menu();
-        click_seg(&mut m, Field::Duration, 3);
-        assert_eq!(m.choices().duration, 60);
-        click_seg(&mut m, Field::Fps, 0);
-        assert_eq!(m.choices().fps, 30);
-        click_seg(&mut m, Field::Quality, 3);
-        assert_eq!(m.choices().quality, "ultra");
-        click_seg(&mut m, Field::Audio, 1);
-        click_seg(&mut m, Field::Mic, 1);
-        assert!(m.choices().audio && m.choices().mic);
-        click_seg(&mut m, Field::Cursor, 0);
-        assert!(!m.choices().cursor);
-        // clicking the selected one again keeps it
-        click_seg(&mut m, Field::Cursor, 0);
-        assert!(!m.choices().cursor);
+        let p = centre(&toggle_rect(&m, Field::Mic));
+        click(&mut m, p);
+        assert!(m.is_on(Field::Mic));
+        click(&mut m, p);
+        assert!(!m.is_on(Field::Mic));
+        let p = centre(&toggle_rect(&m, Field::Cursor));
+        click(&mut m, p);
+        assert!(!m.is_on(Field::Cursor));
         assert_eq!(m.outcome, None);
     }
 
     #[test]
-    fn every_segment_is_hit_in_its_own_row() {
-        let m = menu();
-        for row in &m.layout().rows {
-            for (i, s) in row.segs.iter().enumerate() {
-                assert_eq!(m.hit(centre(s)), Some(Target::Seg(row.field, i)));
-                // the track's padding above/below still counts
-                assert_eq!(m.hit((centre(s).0, row.track.y + 0.5)), Some(Target::Seg(row.field, i)));
-            }
+    fn chip_click_opens_a_list_and_a_row_picks() {
+        let mut m = menu();
+        let p = centre(&chip(&m, Field::Duration).rect);
+        click(&mut m, p);
+        assert_eq!(m.open, Some(Field::Duration));
+        let list = m.list().unwrap();
+        assert_eq!(list.rows.len(), 5);
+        // below the chip, 4 px away
+        assert_eq!(list.panel.y, chip(&m, Field::Duration).rect.y + CHIP_H + 4.0);
+        // the highlight starts on the current value
+        assert_eq!(m.list_sel, 0);
+        click(&mut m, centre(&list.rows[3]));
+        assert_eq!(m.open, None);
+        assert_eq!(m.choices().duration, 60);
+        assert_eq!(m.outcome, None);
+    }
+
+    #[test]
+    fn list_closes_by_clicking_the_chip_or_elsewhere_without_side_effects() {
+        let mut m = menu();
+        let p = centre(&chip(&m, Field::Fps).rect);
+        click(&mut m, p);
+        assert_eq!(m.open, Some(Field::Fps));
+        click(&mut m, p);
+        assert_eq!(m.open, None);
+
+        // elsewhere: closes, and does not toggle what was under the click
+        click(&mut m, p);
+        let t = centre(&toggle_rect(&m, Field::Mic));
+        click(&mut m, t);
+        assert_eq!(m.open, None);
+        assert!(!m.is_on(Field::Mic));
+        // outside the panel entirely
+        click(&mut m, p);
+        click(&mut m, (2.0, 2.0));
+        assert_eq!(m.open, None);
+        // the close button and record button are also just "outside" then
+        click(&mut m, p);
+        let rec = centre(&m.layout().record);
+        click(&mut m, rec);
+        assert_eq!((m.open, m.outcome.clone()), (None, None));
+        // clicking another chip switches lists
+        click(&mut m, p);
+        // (a chip under the open list is covered by it, so go to one above)
+        let d = centre(&chip(&m, Field::Duration).rect);
+        click(&mut m, d);
+        assert_eq!(m.open, Some(Field::Duration));
+        assert_eq!(m.list_sel, 0);
+    }
+
+    #[test]
+    fn the_open_list_covers_what_is_below_it() {
+        let mut m = menu();
+        let p = centre(&chip(&m, Field::Duration).rect);
+        click(&mut m, p);
+        // the Fps chip is under the list: not hit
+        let f = centre(&chip(&m, Field::Fps).rect);
+        assert!(matches!(m.hit(f), Some(Target::Option(_))));
+        // the list's padding is inside it but no row
+        let list = m.list().unwrap();
+        assert_eq!(m.hit((list.panel.x + 1.0, list.panel.y + 1.0)), None);
+        assert!(m.in_list((list.panel.x + 1.0, list.panel.y + 1.0)));
+    }
+
+    #[test]
+    fn list_keys() {
+        let mut m = menu();
+        m.key(Key::Tab);
+        for _ in 0..4 {
+            m.key(Key::Tab);
         }
-        assert_eq!(m.hit((1.0, 1.0)), None);
-        assert_eq!(m.hit(centre(&m.layout().title)), None);
+        assert_eq!(m.focus, Some(Target::Chip(Field::Duration)));
+        m.key(Key::Enter); // opens the focused chip
+        assert_eq!(m.open, Some(Field::Duration));
+        assert_eq!(m.outcome, None);
+        m.key(Key::Arrow(Dir::Down));
+        m.key(Key::Arrow(Dir::Down));
+        assert_eq!(m.list_sel, 2);
+        // letters do nothing while it is open
+        m.key(Key::Char('a'));
+        assert!(!m.is_on(Field::Audio));
+        m.key(Key::Enter);
+        assert_eq!((m.open, m.choices().duration), (None, 30));
+        assert_eq!(m.outcome, None);
+        // up wraps
+        m.key(Key::Space);
+        assert_eq!(m.list_sel, 2);
+        m.key(Key::Arrow(Dir::Up));
+        m.key(Key::Arrow(Dir::Up));
+        m.key(Key::Arrow(Dir::Up));
+        assert_eq!(m.list_sel, 4);
+        // Esc closes the list only
+        m.key(Key::Escape);
+        assert_eq!((m.open, m.outcome.clone(), m.choices().duration), (None, None, 30));
+        m.key(Key::Escape);
+        assert_eq!(m.outcome, Some(Outcome::Cancel));
+    }
+
+    #[test]
+    fn hovering_a_row_highlights_it() {
+        let mut m = menu();
+        let p = centre(&chip(&m, Field::Quality).rect);
+        click(&mut m, p);
+        let list = m.list().unwrap();
+        m.motion(centre(&list.rows[3]));
+        assert_eq!(m.list_sel, 3);
+        assert_eq!(m.hover, Some(Target::Option(3)));
     }
 
     #[test]
     fn buttons_finish_on_release_over_the_pressed_one() {
         let mut m = menu();
         let rec = centre(&m.layout().record);
-        let can = centre(&m.layout().cancel);
+        let close = centre(&m.layout().close);
         m.press(rec);
         assert_eq!(m.pressed, Some(Target::Record));
-        m.release(can); // slid off
+        m.release(close); // slid off
         assert_eq!(m.outcome, None);
-        click(&mut m, can);
+        click(&mut m, close);
         assert_eq!(m.outcome, Some(Outcome::Cancel));
 
         let mut m = menu();
-        click_seg(&mut m, Field::Audio, 1);
+        let a = centre(&toggle_rect(&m, Field::Audio));
+        click(&mut m, a);
         let rec = centre(&m.layout().record);
         click(&mut m, rec);
         let Some(Outcome::Record(c)) = &m.outcome else { panic!("{:?}", m.outcome) };
@@ -627,6 +1042,7 @@ mod tests {
         assert_eq!(m.choices().quality, "medium");
         m.key(Key::Char('z')); // nothing
         assert_eq!(m.outcome, None);
+        assert_eq!(m.focus, None);
         m.key(Key::Enter);
         let Some(Outcome::Record(c)) = m.outcome.clone() else { panic!() };
         assert!(c.mic && !c.cursor && c.fps == 60 && c.quality == "medium");
@@ -645,22 +1061,121 @@ mod tests {
         assert_eq!(m.choices(), &Choices::from_config(&Record::default()));
         m.key_with(Key::Char('c'), false);
         assert!(!m.choices().cursor);
-        // Enter and Escape are not letters
+        // Escape is not a letter
         m.key_with(Key::Escape, true);
         assert_eq!(m.outcome, Some(Outcome::Cancel));
     }
 
     #[test]
-    fn hover_and_cursor() {
+    fn tab_order_wraps_and_the_ring_appears_on_first_use() {
+        let mut m = menu();
+        assert_eq!(m.focus, None);
+        let mut seen = Vec::new();
+        for _ in 0..FOCUS_ORDER.len() {
+            m.key(Key::Tab);
+            seen.push(m.focus.unwrap());
+        }
+        assert_eq!(seen, FOCUS_ORDER);
+        m.key(Key::Tab);
+        assert_eq!(m.focus, Some(Target::Toggle(Field::Audio)));
+        m.key(Key::BackTab);
+        assert_eq!(m.focus, Some(Target::Close));
+        m.key(Key::BackTab);
+        assert_eq!(m.focus, Some(Target::Chip(Field::Quality)));
+        // Shift+Tab first goes to the last control
+        let mut m = menu();
+        m.key(Key::BackTab);
+        assert_eq!(m.focus, Some(Target::Close));
+        // a click hides the ring
+        let p = centre(&toggle_rect(&m, Field::Mic));
+        click(&mut m, p);
+        assert_eq!(m.focus, None);
+    }
+
+    #[test]
+    fn arrows_move_the_ring_between_neighbours() {
+        let mut m = menu();
+        m.key(Key::Arrow(Dir::Down)); // the first one only shows the ring, on Record
+        assert_eq!(m.focus, Some(Target::Record));
+        for (dir, want) in [
+            (Dir::Left, Target::Toggle(Field::Mic)),
+            (Dir::Down, Target::Toggle(Field::Cursor)),
+            (Dir::Down, Target::Toggle(Field::Cursor)), // at the end: stays
+            (Dir::Up, Target::Toggle(Field::Mic)),
+            (Dir::Up, Target::Toggle(Field::Audio)),
+            (Dir::Right, Target::Record),
+            (Dir::Right, Target::Chip(Field::Fps)),
+            (Dir::Down, Target::Chip(Field::Quality)),
+            (Dir::Up, Target::Chip(Field::Fps)),
+            (Dir::Up, Target::Chip(Field::Duration)),
+            (Dir::Up, Target::Close),
+            (Dir::Left, Target::Record),
+            (Dir::Up, Target::Close),
+            (Dir::Down, Target::Chip(Field::Duration)),
+            (Dir::Left, Target::Record),
+        ] {
+            m.key(Key::Arrow(dir));
+            assert_eq!(m.focus, Some(want), "{dir:?}");
+        }
+        // every control is reachable by arrows from Record
+        assert_eq!(m.outcome, None);
+    }
+
+    #[test]
+    fn space_and_enter_activate_the_focused_control() {
+        let mut m = menu();
+        m.key(Key::Space); // nothing focused: nothing
+        assert_eq!(*m.choices(), Choices::from_config(&Record::default()));
+        m.key(Key::Tab);
+        m.key(Key::Tab); // Mic
+        m.key(Key::Space);
+        assert!(m.is_on(Field::Mic));
+        m.key(Key::Enter); // Enter on a focused toggle toggles it, it does not record
+        assert!(!m.is_on(Field::Mic));
+        assert_eq!(m.outcome, None);
+        m.key(Key::Tab);
+        m.key(Key::Tab); // Record
+        m.key(Key::Enter);
+        assert!(matches!(m.outcome, Some(Outcome::Record(_))));
+
+        // Enter on the focused close button cancels
+        let mut m = menu();
+        m.key(Key::BackTab);
+        m.key(Key::Enter);
+        assert_eq!(m.outcome, Some(Outcome::Cancel));
+    }
+
+    #[test]
+    fn hover_cursor_and_tooltips() {
         let mut m = menu();
         assert_eq!(m.cursor(), Cursor::Default);
-        m.motion(seg_centre(&m, Field::Fps, 0));
-        assert_eq!(m.hover, Some(Target::Seg(Field::Fps, 0)));
+        assert_eq!(m.tip(), None);
+        m.motion(centre(&toggle_rect(&m, Field::Mic)));
+        assert_eq!(m.hover, Some(Target::Toggle(Field::Mic)));
         assert_eq!(m.cursor(), Cursor::Pointer);
-        m.motion(centre(&m.layout().title));
+        let tip = m.tip().unwrap();
+        assert_eq!((tip.name, tip.key), ("Microphone", 'M'));
+        // below its control, inside the surface, the keycap inside the box
+        let mic = toggle_rect(&m, Field::Mic);
+        assert!(tip.rect.y > mic.y + mic.h);
+        assert!(contains(&rect(0.0, 0.0, m.layout().size.0, m.layout().size.1), &tip.rect));
+        assert!(contains(&tip.rect, &tip.keycap) && contains(&tip.rect, &tip.name_rect));
+        assert!(!overlap(&tip.name_rect, &tip.keycap));
+
+        m.motion(centre(&chip(&m, Field::Duration).rect));
+        assert_eq!(m.tip().unwrap().name, "Auto-stop");
+        assert_eq!(m.tip().unwrap().key, 'D');
+        // not on the record button, and not while a list is open
+        m.motion(centre(&m.layout().record));
+        assert_eq!(m.tip(), None);
+        assert_eq!(m.cursor(), Cursor::Pointer);
+        m.motion(centre(&m.layout().header));
         assert_eq!(m.cursor(), Cursor::Default);
-        m.motion(centre(&m.layout().cancel));
-        assert_eq!(m.cursor(), Cursor::Pointer);
+        let p = centre(&chip(&m, Field::Fps).rect);
+        m.motion(p);
+        click(&mut m, p);
+        m.motion(centre(&toggle_rect(&m, Field::Audio)));
+        assert_eq!(m.tip(), None);
         m.leave();
         assert_eq!(m.hover, None);
     }
@@ -678,7 +1193,7 @@ mod tests {
     fn duration_labels() {
         assert_eq!(
             [0, 10, 60, 90, 300, 3600].map(duration_label),
-            ["Off", "10s", "1m", "90s", "5m", "1h"]
+            ["Off", "10s", "1 min", "90s", "5 min", "1 h"]
         );
     }
 }
