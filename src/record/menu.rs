@@ -45,11 +45,8 @@ pub const CHECK: f64 = 14.0;
 const ROW_TEXT_GAP: f64 = 8.0;
 const ROW_PAD_R: f64 = 12.0;
 
-// tooltips
-pub const TIP_H: f64 = 26.0;
-const TIP_PAD: f64 = 8.0;
-const TIP_GAP: f64 = 8.0;
-const TIP_OFFSET: f64 = 6.0;
+// the footer's name + key for a hovered control
+const TIP_GAP: f64 = 6.0;
 
 // text sizes besides the base one (`[style] font_size`), logical px
 pub const HEADER_PX: f64 = 12.0;
@@ -115,7 +112,7 @@ impl Field {
     pub const TOGGLES: [Field; 3] = [Field::Audio, Field::Mic, Field::Cursor];
     pub const CHIPS: [Field; 3] = [Field::Duration, Field::Fps, Field::Quality];
 
-    /// The tooltip's name for it.
+    /// Its name, shown in the footer while hovered.
     pub fn label(self) -> &'static str {
         match self {
             Field::Audio => "Desktop audio",
@@ -253,13 +250,21 @@ pub struct ListLayout {
     pub rows: Vec<RectF>,
 }
 
-/// The tooltip of a hovered toggle or chip: a box with its name and key.
+/// The key shown beside a control's name in the footer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TipKey {
+    Char(char),
+    Enter,
+    Esc,
+}
+
+/// What replaces the footer's key hints while a control is hovered or
+/// focused: its name and key, in the hint's row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tip {
-    pub rect: RectF,
     pub name: &'static str,
     pub name_rect: RectF,
-    pub key: char,
+    pub key: TipKey,
     pub keycap: RectF,
 }
 
@@ -270,8 +275,8 @@ pub struct Menu {
     layout: Layout,
     /// widest option text per field, for the lists
     option_w: [f64; 6],
-    /// width of each field's tooltip text: name, key
-    tip_w: [(f64, f64); 6],
+    /// width of each field's footer name and key; then the record button, the close button
+    tip_w: [(f64, f64); 8],
     pub hover: Option<Target>,
     pub pressed: Option<Target>,
     /// the keyboard focus ring; None until the first navigation key
@@ -347,7 +352,7 @@ impl Menu {
                 hint: rect(0.0, 0.0, 0.0, 0.0),
             },
             option_w: [0.0; 6],
-            tip_w: [(0.0, 0.0); 6],
+            tip_w: [(0.0, 0.0); 8],
             hover: None,
             pressed: None,
             focus: None,
@@ -357,8 +362,10 @@ impl Menu {
         };
         for f in Field::ALL {
             menu.option_w[f.index()] = menu.options(f).iter().map(|o| measure(o, base_px)).fold(0.0, f64::max);
-            menu.tip_w[f.index()] = (measure(f.label(), base_px).ceil(), keycap_w(measure, &f.key().to_string()));
+            menu.tip_w[f.index()] = (measure(f.label(), HINT_PX).ceil(), keycap_w(measure, &f.key().to_string()));
         }
+        menu.tip_w[6] = (measure("Record", HINT_PX).ceil(), keycap_w(measure, "\u{21b5}"));
+        menu.tip_w[7] = (measure("Cancel", HINT_PX).ceil(), keycap_w(measure, "Esc"));
         menu.layout = menu.compute_layout(base_px, measure);
         menu
     }
@@ -525,29 +532,24 @@ impl Menu {
         self.open.map(|f| self.list_in(&self.layout, f))
     }
 
-    /// The tooltip to show: for a hovered toggle or chip (not one whose list
-    /// is open), just below it.
+    /// The name and key that replace the footer hint: for the hovered control,
+    /// else the keyboard-focused one (not while a chip list is open).
     pub fn tip(&self) -> Option<Tip> {
-        let (field, anchor, right_aligned) = match self.hover? {
-            Target::Toggle(f) => (f, self.layout.toggles.iter().find(|t| t.0 == f)?.1, false),
-            Target::Chip(f) if self.open != Some(f) => (f, self.layout.chips.iter().find(|c| c.field == f)?.rect, true),
-            _ => return None,
-        };
         if self.open.is_some() {
             return None;
         }
-        let (name_w, cap_w) = self.tip_w[field.index()];
-        let w = TIP_PAD + name_w + TIP_GAP + cap_w + TIP_PAD;
-        let x = if right_aligned { anchor.x + anchor.w - w } else { anchor.x };
-        let (lo, hi) = (SHADOW / 2.0, self.layout.size.0 - SHADOW / 2.0 - w);
-        let x = x.clamp(lo, hi.max(lo));
-        let y = anchor.y + anchor.h + TIP_OFFSET;
+        let (name, key, w) = match self.hover.or(self.focus)? {
+            Target::Toggle(f) | Target::Chip(f) => (f.label(), TipKey::Char(f.key()), self.tip_w[f.index()]),
+            Target::Record => ("Record", TipKey::Enter, self.tip_w[6]),
+            Target::Close => ("Cancel", TipKey::Esc, self.tip_w[7]),
+            Target::Option(_) => return None,
+        };
+        let h = self.layout.hint;
         Some(Tip {
-            rect: rect(x, y, w, TIP_H),
-            name: field.label(),
-            name_rect: rect(x + TIP_PAD, y, name_w, TIP_H),
-            key: field.key(),
-            keycap: rect(x + TIP_PAD + name_w + TIP_GAP, y + (TIP_H - KEYCAP_H) / 2.0, cap_w, KEYCAP_H),
+            name,
+            name_rect: rect(h.x, h.y, w.0, h.h),
+            key,
+            keycap: rect(h.x + w.0 + TIP_GAP, h.y + (h.h - KEYCAP_H) / 2.0, w.1, KEYCAP_H),
         })
     }
 
@@ -1146,31 +1148,42 @@ mod tests {
     }
 
     #[test]
-    fn hover_cursor_and_tooltips() {
+    fn hover_cursor_and_footer_tips() {
         let mut m = menu();
         assert_eq!(m.cursor(), Cursor::Default);
         assert_eq!(m.tip(), None);
+        let before = m.layout().clone();
         m.motion(centre(&toggle_rect(&m, Field::Mic)));
         assert_eq!(m.hover, Some(Target::Toggle(Field::Mic)));
         assert_eq!(m.cursor(), Cursor::Pointer);
         let tip = m.tip().unwrap();
-        assert_eq!((tip.name, tip.key), ("Microphone", 'M'));
-        // below its control, inside the surface, the keycap inside the box
-        let mic = toggle_rect(&m, Field::Mic);
-        assert!(tip.rect.y > mic.y + mic.h);
-        assert!(contains(&rect(0.0, 0.0, m.layout().size.0, m.layout().size.1), &tip.rect));
-        assert!(contains(&tip.rect, &tip.keycap) && contains(&tip.rect, &tip.name_rect));
+        assert_eq!((tip.name, tip.key), ("Microphone", TipKey::Char('M')));
+        // in the footer's row, left-aligned with the hint, keycap after the name
+        let l = m.layout().clone();
+        assert_eq!(l, before, "no layout jump");
+        assert_eq!(tip.name_rect.x, l.hint.x);
+        assert!(contains(&l.panel, &tip.keycap) && contains(&l.panel, &tip.name_rect));
         assert!(!overlap(&tip.name_rect, &tip.keycap));
+        assert!((tip.keycap.y + tip.keycap.h / 2.0 - (l.hint.y + l.hint.h / 2.0)).abs() < 0.01);
 
         m.motion(centre(&chip(&m, Field::Duration).rect));
-        assert_eq!(m.tip().unwrap().name, "Auto-stop");
-        assert_eq!(m.tip().unwrap().key, 'D');
-        // not on the record button, and not while a list is open
+        assert_eq!((m.tip().unwrap().name, m.tip().unwrap().key), ("Auto-stop", TipKey::Char('D')));
         m.motion(centre(&m.layout().record));
-        assert_eq!(m.tip(), None);
+        assert_eq!((m.tip().unwrap().name, m.tip().unwrap().key), ("Record", TipKey::Enter));
         assert_eq!(m.cursor(), Cursor::Pointer);
+        m.motion(centre(&m.layout().close));
+        assert_eq!((m.tip().unwrap().name, m.tip().unwrap().key), ("Cancel", TipKey::Esc));
         m.motion(centre(&m.layout().header));
         assert_eq!(m.cursor(), Cursor::Default);
+        assert_eq!(m.tip(), None);
+        // keyboard focus shows it too, hover wins
+        m.key(Key::Tab);
+        assert_eq!(m.tip().unwrap().name, "Desktop audio");
+        m.motion(centre(&toggle_rect(&m, Field::Cursor)));
+        assert_eq!(m.tip().unwrap().name, "Cursor");
+        m.leave();
+        assert_eq!(m.tip().unwrap().name, "Desktop audio");
+        // not while a list is open
         let p = centre(&chip(&m, Field::Fps).rect);
         m.motion(p);
         click(&mut m, p);

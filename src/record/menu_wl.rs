@@ -309,7 +309,6 @@ fn paint(canvas: &mut Canvas, menu: &Menu, font: Option<&Font>, style: &Style, s
     let grow = |b: Box2, by: f32| Box2 { x: b.x - by, y: b.y - by, w: b.w + 2.0 * by, h: b.h + 2.0 * by };
     let mid = |b: Box2| (b.x + b.w / 2.0, b.y + b.h / 2.0);
     let big = style.radius * s;
-    let small = (big - 4.0 * s).max(3.0 * s);
     let base_px = font.map_or(style.font_size, |f| f.size) as f64;
 
     let text_at = |canvas: &mut Canvas, b: Box2, text: &str, px: f64, x: f32, c: Color| {
@@ -324,15 +323,16 @@ fn paint(canvas: &mut Canvas, menu: &Menu, font: Option<&Font>, style: &Style, s
             text_at(canvas, b, text, px, b.x + (b.w - w) / 2.0, c);
         }
     };
-    // a small key cap: a letter, or the Enter arrow
-    let keycap = |canvas: &mut Canvas, r: &RectF, key: Option<char>| {
+    // a small key cap: a letter, "Esc", or the Enter arrow
+    let keycap = |canvas: &mut Canvas, r: &RectF, key: menu::TipKey| {
         let b = bx(r);
         canvas.rounded_rect(b, 4.0 * s, Color(255, 255, 255, 26));
         canvas.rounded_outline(b, 4.0 * s, s, Color(255, 255, 255, 36));
         let ink = style.text.fade(0.75);
         match key {
-            Some(k) => centred(canvas, b, &k.to_string(), menu::KEY_PX, ink),
-            None => {
+            menu::TipKey::Char(k) => centred(canvas, b, &k.to_string(), menu::KEY_PX, ink),
+            menu::TipKey::Esc => centred(canvas, b, "Esc", menu::KEY_PX, ink),
+            menu::TipKey::Enter => {
                 let (cx, cy) = mid(b);
                 icons::paint(canvas, Icon::Enter, cx, cy, 11.0 * s, ink);
             }
@@ -400,7 +400,7 @@ fn paint(canvas: &mut Canvas, menu: &Menu, font: Option<&Font>, style: &Style, s
         canvas.shadow(b, b.w / 2.0, 16.0 * s, 0.0, style.record.fade(0.35));
     }
     canvas.rounded_rect(b, b.w / 2.0, style.panel.opaque());
-    canvas.rounded_rect(b, b.w / 2.0, Color(255, 255, 255, 20));
+    canvas.rounded_rect(b, b.w / 2.0, Color(255, 255, 255, 13));
     if over || down {
         canvas.rounded_rect(b, b.w / 2.0, style.record.fade(if down { 0.26 } else { 0.18 }));
     }
@@ -408,7 +408,7 @@ fn paint(canvas: &mut Canvas, menu: &Menu, font: Option<&Font>, style: &Style, s
     canvas.circle(cx, cy, if down { 13.0 } else { 14.0 } * s, style.record);
     let label = bx(&layout.record_label);
     text_at(canvas, label, "Record", base_px, label.x, style.text);
-    keycap(canvas, &layout.keycap, None);
+    keycap(canvas, &layout.keycap, menu::TipKey::Enter);
 
     // chips
     for chip in &layout.chips {
@@ -430,9 +430,15 @@ fn paint(canvas: &mut Canvas, menu: &Menu, font: Option<&Font>, style: &Style, s
         icons::paint(canvas, Icon::ChevronDown, vx, vy, menu::CHIP_CHEVRON as f32 * s, style.text.fade(0.5));
     }
 
-    // key hints
-    let h = bx(&layout.hint);
-    text_at(canvas, h, menu::HINT, menu::HINT_PX, h.x, style.text.fade(0.45));
+    // key hints, or the name and key of the hovered / focused control
+    if let Some(tip) = menu.tip() {
+        let n = bx(&tip.name_rect);
+        text_at(canvas, n, tip.name, menu::HINT_PX, n.x, style.text);
+        keycap(canvas, &tip.keycap, tip.key);
+    } else {
+        let h = bx(&layout.hint);
+        text_at(canvas, h, menu::HINT, menu::HINT_PX, h.x, style.text.fade(0.45));
+    }
 
     // the keyboard focus ring, just outside the control
     if let Some(target) = menu.focus {
@@ -470,19 +476,6 @@ fn paint(canvas: &mut Canvas, menu: &Menu, font: Option<&Font>, style: &Style, s
             let tx = rb.x + (8.0 + menu::CHECK as f32 + 8.0) * s;
             text_at(canvas, rb, &text, base_px, tx, style.text);
         }
-    }
-
-    // the tooltip of a hovered toggle or chip
-    if let Some(tip) = menu.tip() {
-        let b = bx(&tip.rect);
-        if style.shadow {
-            canvas.shadow(b, small, 8.0 * s, 2.0 * s, Color(0, 0, 0, 80));
-        }
-        canvas.rounded_rect(b, small, style.panel.mix(Color::BLACK, 0.15).opaque());
-        canvas.rounded_outline(b, small, s, style.panel_border);
-        let n = bx(&tip.name_rect);
-        text_at(canvas, n, tip.name, base_px, n.x, style.text);
-        keycap(canvas, &tip.keycap, Some(tip.key));
     }
 }
 
@@ -642,7 +635,7 @@ mod preview {
 
     /// Render the menu to PNGs so it can be looked at without opening it:
     /// cargo test menu_preview -- --ignored
-    /// writes hub-{default,tooltip,list,focus,record-hover}-{1,2}x.png into
+    /// writes hub-{default,tooltip,list,focus,record-hover,close-hover}-{1,2}x.png into
     /// NOSHOT_MENU_PREVIEW_DIR (default /tmp/claude-1000).
     /// NOSHOT_PREVIEW_STYLE=file.toml uses that file's [style].
     #[test]
@@ -686,6 +679,11 @@ mod preview {
         let p = centre(&m.layout().record);
         m.motion(p);
         cases.push(("record-hover", m));
+
+        let mut m = fresh();
+        let p = centre(&m.layout().close);
+        m.motion(p);
+        cases.push(("close-hover", m));
 
         for (name, menu) in &cases {
             for scale in [1usize, 2] {

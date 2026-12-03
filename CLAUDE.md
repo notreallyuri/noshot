@@ -83,7 +83,7 @@ records and forwards its screenshot modes here.
     (header + close, icon toggles for audio/mic/cursor, a big red record button, value chips
     for auto-stop/fps/quality that open a list, key-hint line):
     `menu.rs` is its pure logic (values, layout, hit-testing, keys, Tab/arrow focus ring,
-    chip lists, tooltips; unit-tested; change interactions there first), `menu_wl.rs` its
+    chip lists, hover/focus names in the footer in place of the key hints; unit-tested; change interactions there first), `menu_wl.rs` its
     layer-shell surface (own small SCTK `App`, separate from `wayland.rs` because it needs
     no screencopy; painted with `paint.rs`, `icons.rs` vector icons and `[style]` incl.
     `record` red, on a `Canvas { translucent: true }`, premultiplied ARGB). The surface is
@@ -166,7 +166,7 @@ records and forwards its screenshot modes here.
   ```
   cargo test menu_preview -- --ignored
   ```
-  writes `/tmp/claude-1000/hub-{default,tooltip,list,focus,record-hover}-{1,2}x.png`
+  writes `/tmp/claude-1000/hub-{default,tooltip,list,focus,record-hover,close-hover}-{1,2}x.png`
   (`NOSHOT_MENU_PREVIEW_DIR` changes the folder). `NOSHOT_PREVIEW_STYLE=file.toml` previews another `[style]`.
 - Killing test helpers: `pgrep -f`/`pkill -f` also match the shell command
   that contains the pattern and kill it. Use a pattern that can't match
