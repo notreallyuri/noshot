@@ -6,6 +6,7 @@
 //! to its socket, or reads the state file.
 
 mod adopt;
+mod audio;
 mod clock;
 mod gsr;
 mod menu;
@@ -212,6 +213,10 @@ pub fn read_live(paths: &Paths) -> Option<State> {
         None => {
             let _ = std::fs::remove_file(&paths.state);
             let _ = std::fs::remove_file(&paths.socket);
+            // the recorder is gone: so are the audio modules it recorded from
+            if let Some(a) = clock::read(&paths.clock).audio {
+                audio::teardown(Some(&a));
+            }
             let _ = std::fs::remove_file(&paths.clock);
             None
         }
@@ -442,13 +447,19 @@ fn start(paths: &Paths, engine: &dyn Engine, args: &Args, rec: &Record, menu: Me
     let dir = args.dir.clone().unwrap_or_else(|| config::expand(&rec.dir));
     let name_format = args.name_format.as_deref().unwrap_or(&rec.name_format);
     let file = output::unique_path(&dir, name_format, "mp4")?;
-    let spec = build_spec(args, rec, target, file.clone())?;
+    let mut spec = build_spec(args, rec, target, file.clone())?;
+    let route = route_audio(&mut spec, rec, args.mic || rec.mic, args.audio || rec.audio, notices);
 
     // The state file is written once the recording has really begun, not
     // before: the widget treats a live pid as "recording", and while the
     // portal's picker is open nothing is being recorded yet.
     let signals = SignalGuard::new();
-    match engine.start(&spec)? {
+    let started = engine.start(&spec);
+    if !matches!(started, Ok(Start::Running { .. })) {
+        // cancelled or failed: nothing will record from our sources
+        audio::teardown(route.live.then_some(&route));
+    }
+    match started? {
         Start::Cancelled => Ok(false),
         Start::Running { pid } => {
             let state = State {
@@ -462,13 +473,38 @@ fn start(paths: &Paths, engine: &dyn Engine, args: &Args, rec: &Record, menu: Me
             };
             write_state(paths, &state)?;
             // the auto-stop counts recorded time and lives in the clock file
-            let clock = clock::Clock { stop_after: (duration > 0).then_some(f64::from(duration)), ..Default::default() };
+            let clock = clock::Clock {
+                stop_after: (duration > 0).then_some(f64::from(duration)),
+                audio: Some(route),
+                ..Default::default()
+            };
             clock::write(&paths.clock, &clock)?;
             drop(signals);
             if duration > 0 {
                 spawn_timer(&state, duration, rec, notices);
             }
             Ok(true)
+        }
+    }
+}
+
+/// Route the audio through noshot's PipeWire sources (`audio.rs`) and point
+/// the spec at them: always, even with both muted, so the recording has a
+/// track and mic / desktop sound can be switched live. If that fails (no
+/// pactl, an unroutable device name) the spec keeps recording the devices
+/// directly and the strip's toggles are disabled; that is said once.
+fn route_audio(spec: &mut Spec, rec: &Record, mic: bool, desktop: bool, notices: &Notices) -> clock::Audio {
+    match audio::setup(&rec.mic_device, &rec.audio_device, mic, desktop) {
+        Ok(route) => {
+            spec.audio = vec![audio::gsr_source()];
+            route
+        }
+        Err(e) => {
+            eprintln!("noshot: live audio control is unavailable, recording the devices directly: {e:#}");
+            if notices.info {
+                output::notify("Recording", "Live audio control is unavailable; the audio is recorded as chosen at start", None);
+            }
+            clock::Audio { live: false, mic, desktop, ..Default::default() }
         }
     }
 }
@@ -582,6 +618,9 @@ fn stop(paths: &Paths, engine: &dyn Engine, state: &State, notices: &Notices) ->
     let _ = std::fs::remove_file(&paths.clock);
     if !pid_alive(state.pid, &state.comm) {
         let _ = std::fs::remove_file(&paths.socket);
+        // the recorder has exited: drop its audio sources (and any an adopted
+        // recorder or a crash left, which have no clock file to name them)
+        audio::teardown(clock.audio.as_ref());
     }
     let saved = result?;
     let file = saved.unwrap_or_else(|| PathBuf::from(&state.file));

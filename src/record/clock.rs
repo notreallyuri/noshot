@@ -24,6 +24,31 @@ pub struct Clock {
     /// Auto-stop once this many seconds have been recorded; None = never.
     #[serde(default)]
     pub stop_after: Option<f64>,
+    /// How the recording's audio is routed (`audio.rs`); None for a recording
+    /// begun before routing existed or adopted without its file.
+    #[serde(default)]
+    pub audio: Option<Audio>,
+}
+
+/// noshot's PipeWire audio routing for one recording, and what is muted now.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Audio {
+    /// The loopbacks exist, so mic and desktop sound can be muted live. False
+    /// when routing failed and gsr records the devices directly.
+    #[serde(default)]
+    pub live: bool,
+    /// pactl module ids (0 = not loaded).
+    #[serde(default)]
+    pub sink_module: u32,
+    #[serde(default)]
+    pub mic_module: u32,
+    #[serde(default)]
+    pub desktop_module: u32,
+    /// Whether the microphone / desktop sound is audible in the recording.
+    #[serde(default)]
+    pub mic: bool,
+    #[serde(default)]
+    pub desktop: bool,
 }
 
 impl Clock {
@@ -128,13 +153,16 @@ mod tests {
         let p = dir.join("noshot-record.json");
         // no file: zero paused time, no auto-stop
         assert_eq!(read(&p), Clock::default());
-        let c = Clock { paused_total: 2.5, paused_since: Some(1003.25), stop_after: Some(4.0) };
+        let audio = Audio { live: true, sink_module: 5, mic_module: 6, desktop_module: 7, mic: true, desktop: false };
+        let c = Clock { paused_total: 2.5, paused_since: Some(1003.25), stop_after: Some(4.0), audio: Some(audio) };
         write(&p, &c).unwrap();
         assert_eq!(read(&p), c);
         assert!(!dir.join("noshot-record.json.tmp").exists());
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["paused_total"], 2.5);
         assert_eq!(v["stop_after"], 4.0);
+        assert_eq!(v["audio"]["mic_module"], 6);
+        assert_eq!(v["audio"]["desktop"], false);
         // null and absent fields
         std::fs::write(&p, r#"{"paused_total":1,"paused_since":null,"stop_after":null}"#).unwrap();
         assert_eq!(read(&p), Clock { paused_total: 1.0, ..Clock::default() });
