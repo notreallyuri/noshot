@@ -16,6 +16,17 @@ pub enum Tool {
 }
 
 impl Tool {
+    /// Its keyboard shortcut.
+    pub fn key(self) -> char {
+        match self {
+            Tool::Pen => 'P',
+            Tool::Arrow => 'A',
+            Tool::Rect => 'R',
+            Tool::Marker => 'M',
+            Tool::Pixelate => 'B',
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Tool::Pen => "Pen",
@@ -35,6 +46,7 @@ pub const PALETTE: [Color; 5] = [
     Color(10, 132, 255, 255),
     Color(255, 255, 255, 255),
 ];
+pub const COLOR_NAMES: [&str; 5] = ["Red", "Yellow", "Green", "Blue", "White"];
 pub const DEFAULT_COLOR: usize = 0;
 
 /// Thicknesses in logical px.

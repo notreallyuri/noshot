@@ -27,6 +27,10 @@ const HANDLE_HIT: f64 = 10.0;
 /// A press and release closer than this (logical px) is a click, not a drag.
 const CLICK_SLOP: f64 = 3.0;
 const DOUBLE_CLICK_MS: u32 = 400;
+/// Toolbar buttons are square, this many logical px.
+pub const TOOL_SIZE: f64 = 28.0;
+const TOOL_PAD: f64 = 3.0;
+const TOOL_GROUP_GAP: f64 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -94,6 +98,7 @@ impl Handle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cursor {
+    Default,
     Crosshair,
     Move,
     Grabbing,
@@ -163,6 +168,71 @@ pub struct Monitor {
     pub scale: f64,
 }
 
+/// Something on the toolbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Tool(Tool),
+    /// index into `draw::PALETTE`
+    Color(usize),
+    Undo,
+    Redo,
+}
+
+impl Item {
+    /// The toolbar, left to right; `None` is a gap between groups.
+    const ROW: [Option<Item>; 14] = [
+        Some(Item::Tool(Tool::Pen)),
+        Some(Item::Tool(Tool::Arrow)),
+        Some(Item::Tool(Tool::Rect)),
+        Some(Item::Tool(Tool::Marker)),
+        Some(Item::Tool(Tool::Pixelate)),
+        None,
+        Some(Item::Color(0)),
+        Some(Item::Color(1)),
+        Some(Item::Color(2)),
+        Some(Item::Color(3)),
+        Some(Item::Color(4)),
+        None,
+        Some(Item::Undo),
+        Some(Item::Redo),
+    ];
+
+    /// The tooltip: what it is and its key.
+    pub fn tip(self) -> String {
+        match self {
+            Item::Tool(t) => format!("{}   {}", t.name(), t.key()),
+            Item::Color(i) => format!("{}   {}", draw::COLOR_NAMES[i], i + 1),
+            Item::Undo => "Undo   Ctrl+Z".into(),
+            Item::Redo => "Redo   Ctrl+Shift+Z".into(),
+        }
+    }
+
+    fn key(self) -> Key {
+        match self {
+            Item::Tool(t) => Key::Tool(t),
+            Item::Color(i) => Key::Color(i),
+            Item::Undo => Key::Undo,
+            Item::Redo => Key::Redo,
+        }
+    }
+}
+
+/// The drawing toolbar, right after the size label.
+#[derive(Debug, PartialEq)]
+pub struct Toolbar {
+    pub rect: RectF,
+    pub items: Vec<(RectF, Item)>,
+    pub tool: Option<Tool>,
+    pub color: usize,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    /// index into `items`
+    pub hover: Option<usize>,
+    pub pressed: Option<usize>,
+    /// the hovered item's name and key
+    pub tip: Option<(RectF, String)>,
+}
+
 /// Everything there is to paint, in logical coordinates.
 #[derive(Debug, PartialEq)]
 pub struct Layout {
@@ -174,8 +244,8 @@ pub struct Layout {
     pub bar: Option<(RectF, Vec<RectF>)>,
     pub hover: Option<usize>,
     pub pressed: Option<usize>,
-    /// the active drawing tool and colour, next to the size label
-    pub tool: Option<(RectF, Tool, usize)>,
+    /// the drawing toolbar, next to the size label
+    pub tools: Option<Toolbar>,
     /// finished drawings, and the one being drawn
     pub strokes: Rc<Vec<Stroke>>,
     pub live: Option<Stroke>,
@@ -196,8 +266,11 @@ impl Layout {
             parts.push(r.outer());
         }
         // drawings are clipped to the selection, so `sel` already covers them
-        if let Some((r, _, _)) = &self.tool {
-            parts.push(r.outer());
+        if let Some(tb) = &self.tools {
+            parts.push(tb.rect.outer());
+            if let Some((r, _)) = &tb.tip {
+                parts.push(r.outer());
+            }
         }
         parts.into_iter().reduce(|a, b| a.union(&b))
     }
@@ -210,6 +283,8 @@ enum Drag {
     Move { start: (f64, f64), orig: Rect },
     Resize { handle: Handle, start: (f64, f64), orig: Rect },
     Button(usize),
+    /// pressed on toolbar item `n`
+    Item(usize),
     /// drawing with the active tool; the stroke itself is `Editor::live`
     Draw,
 }
@@ -217,6 +292,7 @@ enum Drag {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {
     Button(usize),
+    Item(usize),
     Handle(Handle),
     Inside,
     Outside,
@@ -281,7 +357,8 @@ impl Editor {
             let r = m.rect;
             let dx = (r.x as f64 - x).max(0.0).max(x - r.right() as f64);
             let dy = (r.y as f64 - y).max(0.0).max(y - r.bottom() as f64);
-            dx * dx + dy * dy
+            // the far edges are exclusive: a point on one belongs to the next monitor
+            if r.contains(x, y) { -1.0 } else { dx * dx + dy * dy }
         };
         self.monitors.iter().min_by(|a, b| dist(a).total_cmp(&dist(b))).expect("at least one monitor")
     }
@@ -324,7 +401,7 @@ impl Editor {
                 bar: None,
                 hover: None,
                 pressed: None,
-                tool: None,
+                tools: None,
                 strokes: self.strokes.clone(),
                 live: None,
             };
@@ -332,7 +409,7 @@ impl Editor {
         let preview = candidate.is_some();
         let (l, t, r, b) = (sel.x as f64, sel.y as f64, sel.right() as f64, sel.bottom() as f64);
         let cx = (l + r) / 2.0;
-        let idle = !preview && (self.drag == Drag::None || matches!(self.drag, Drag::Button(_)));
+        let idle = !preview && matches!(self.drag, Drag::None | Drag::Button(_) | Drag::Item(_));
 
         // the action bar: below, else above, else inside along the bottom
         let bar = idle.then(|| {
@@ -372,7 +449,9 @@ impl Editor {
         let x = l.min(mon.right() as f64 - MARGIN - w).max(mon.x as f64 + MARGIN);
         let mut label = RectF { x, y: t - GAP - LABEL_H, w, h: LABEL_H };
         let collides = bar.as_ref().is_some_and(|(b, _)| b.overlaps(&label));
-        if label.y < mon.y as f64 + MARGIN || collides {
+        // the toolbar is a little taller than the label and centred on it
+        let overhang = (TOOL_SIZE + 2.0 * TOOL_PAD - LABEL_H) / 2.0;
+        if label.y - overhang < mon.y as f64 + MARGIN || collides {
             label.x = (l + GAP).min(mon.right() as f64 - MARGIN - w).max(mon.x as f64 + MARGIN);
             label.y = t.max(mon.y as f64) + GAP;
         }
@@ -386,11 +465,65 @@ impl Editor {
             _ => None,
         };
 
-        // the tool indicator sits right after the label
-        let tool = self.tool.filter(|_| !preview).map(|t| {
-            let w = 26.0 + text_width(font, t.name());
+        // the toolbar sits right after the label, centred on it
+        let tools = idle.then(|| {
+            let slots = Item::ROW.len() as f64;
+            let gaps = Item::ROW.iter().filter(|i| i.is_none()).count() as f64;
+            let w = (slots - gaps) * TOOL_SIZE + gaps * TOOL_GROUP_GAP + 2.0 * TOOL_PAD;
+            let h = TOOL_SIZE + 2.0 * TOOL_PAD;
             let x = (label.x + label.w + 4.0).min(mon.right() as f64 - MARGIN - w).max(mon.x as f64 + MARGIN);
-            (RectF { x, y: label.y, w, h: LABEL_H }, t, self.color)
+            let mut y = label.y + (LABEL_H - h) / 2.0;
+            // on a narrow selection it can run into the action bar: go past the bar
+            if let Some((bar, _)) = &bar
+                && bar.overlaps(&RectF { x, y, w, h })
+            {
+                y = if bar.y - 4.0 - h >= mon.y as f64 + MARGIN { bar.y - 4.0 - h } else { bar.y + bar.h + 4.0 };
+            }
+            let mut ix = x + TOOL_PAD;
+            let items: Vec<(RectF, Item)> = Item::ROW
+                .iter()
+                .filter_map(|slot| match slot {
+                    None => {
+                        ix += TOOL_GROUP_GAP;
+                        None
+                    }
+                    Some(item) => {
+                        let r = RectF { x: ix, y: y + TOOL_PAD, w: TOOL_SIZE, h: TOOL_SIZE };
+                        ix += TOOL_SIZE;
+                        Some((r, *item))
+                    }
+                })
+                .collect();
+            let hover = match (self.drag, self.pointer) {
+                (Drag::None, Some(p)) => items.iter().position(|(r, _)| r.contains(p)),
+                (Drag::Item(i), Some(p)) if items[i].0.contains(p) => Some(i),
+                _ => None,
+            };
+            let rect = RectF { x, y, w, h };
+            // the tooltip: above the toolbar if there is room, else below it
+            let tip = hover.map(|i| {
+                let (r, item) = items[i];
+                let text = item.tip();
+                let tw = text_width(font, &text) + 2.0 * LABEL_PAD_X;
+                let tx = (r.x + r.w / 2.0 - tw / 2.0).min(mon.right() as f64 - MARGIN - tw).max(mon.x as f64 + MARGIN);
+                let above = y - 4.0 - LABEL_H;
+                let ty = if above >= mon.y as f64 + MARGIN { above } else { y + h + 4.0 };
+                (RectF { x: tx, y: ty, w: tw, h: LABEL_H }, text)
+            });
+            Toolbar {
+                rect,
+                items,
+                tool: self.tool,
+                color: self.color,
+                can_undo: !self.strokes.is_empty(),
+                can_redo: !self.undone.is_empty(),
+                hover,
+                pressed: match self.drag {
+                    Drag::Item(i) => Some(i),
+                    _ => None,
+                },
+                tip,
+            }
         });
 
         Layout {
@@ -400,7 +533,7 @@ impl Editor {
             bar,
             hover,
             pressed,
-            tool,
+            tools,
             strokes: self.strokes.clone(),
             live: self.live.clone(),
         }
@@ -413,6 +546,15 @@ impl Editor {
             && let Some(i) = buttons.iter().position(|b| b.contains(p))
         {
             return Hit::Button(i);
+        }
+        if let Some(tb) = &layout.tools {
+            if let Some(i) = tb.items.iter().position(|(r, _)| r.contains(p)) {
+                return Hit::Item(i);
+            }
+            // the panel around the buttons swallows clicks rather than drawing
+            if tb.rect.contains(p) {
+                return Hit::Item(usize::MAX);
+            }
         }
         // corners first: on a small selection they would otherwise lose to the edges
         let near = |h: Handle| {
@@ -448,10 +590,12 @@ impl Editor {
             Drag::New { .. } => Cursor::Crosshair,
             Drag::Move { .. } => Cursor::Grabbing,
             Drag::Resize { handle, .. } => Cursor::Resize(handle),
-            Drag::Button(_) => Cursor::Pointer,
+            Drag::Button(_) | Drag::Item(_) => Cursor::Pointer,
             Drag::Draw => Cursor::Crosshair,
             Drag::None => match self.pointer.map(|p| self.hit(p, font)) {
                 Some(Hit::Button(_)) => Cursor::Pointer,
+                Some(Hit::Item(i)) if i != usize::MAX => Cursor::Pointer,
+                Some(Hit::Item(_)) => Cursor::Default,
                 Some(Hit::Handle(h)) => Cursor::Resize(h),
                 Some(Hit::Inside) if self.tool.is_none() => Cursor::Move,
                 _ => Cursor::Crosshair,
@@ -469,6 +613,7 @@ impl Editor {
         self.pointer = Some(p);
         match self.hit(p, font) {
             Hit::Button(i) => self.drag = Drag::Button(i),
+            Hit::Item(i) => self.drag = Drag::Item(i),
             Hit::Handle(handle) => {
                 self.drag = Drag::Resize { handle, start: p, orig: self.sel.expect("a handle implies a selection") }
             }
@@ -530,7 +675,7 @@ impl Editor {
                     stroke.extend(p);
                 }
             }
-            Drag::Button(_) | Drag::None => {}
+            Drag::Button(_) | Drag::Item(_) | Drag::None => {}
         }
     }
 
@@ -558,6 +703,14 @@ impl Editor {
                         Some(action) => self.finish(action),
                         None => self.outcome = Outcome::Cancelled,
                     }
+                }
+            }
+            Drag::Item(i) => {
+                let item = self.layout(font).tools.and_then(|tb| tb.items.get(i).copied());
+                if let Some((_, item)) = item
+                    && self.hit(p, font) == Hit::Item(i)
+                {
+                    self.key(item.key(), Mods::default());
                 }
             }
             Drag::Draw => {
@@ -833,7 +986,7 @@ mod tests {
         e.motion((100.0, 100.0));
         assert_eq!(e.layout(None).sel, Some(Rect::new(10, 40, 1200, 1380)));
         e.motion((2000.0, 100.0)); // no window there
-        assert_eq!(e.layout(None), Layout { sel: None, handles: false, label: None, bar: None, hover: None, pressed: None, tool: None, strokes: e.strokes.clone(), live: None });
+        assert_eq!(e.layout(None), Layout { sel: None, handles: false, label: None, bar: None, hover: None, pressed: None, tools: None, strokes: e.strokes.clone(), live: None });
     }
 
     #[test]
@@ -950,19 +1103,149 @@ mod tests {
     }
 
     #[test]
-    fn layout_shows_tool_and_strokes() {
+    fn layout_shows_toolbar_and_strokes() {
         let mut e = editor();
+        assert!(e.layout(None).tools.is_none()); // no selection
         drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
-        assert!(e.layout(None).tool.is_none());
+        let tb = e.layout(None).tools.unwrap();
+        assert_eq!((tb.tool, tb.color, tb.can_undo, tb.can_redo), (None, 0, false, false));
         e.key(Key::Tool(Tool::Marker), no_mods());
+        e.key(Key::Color(2), no_mods());
         let l = e.layout(None);
-        let (r, t, c) = l.tool.unwrap();
-        assert_eq!((t, c), (Tool::Marker, 0));
-        assert!(r.x >= l.label.unwrap().0.x + 1.0);
+        let tb = l.tools.as_ref().unwrap();
+        assert_eq!((tb.tool, tb.color), (Some(Tool::Marker), 2));
+        assert!(tb.rect.x >= l.label.unwrap().0.x + 1.0);
         e.press((150.0, 150.0), 0, None);
         e.motion((160.0, 150.0));
-        assert!(e.layout(None).live.is_some() && e.layout(None).bar.is_none());
+        let l = e.layout(None);
+        assert!(l.live.is_some() && l.bar.is_none() && l.tools.is_none());
         e.release((160.0, 150.0), None);
-        assert!(e.layout(None).live.is_none());
+        let l = e.layout(None);
+        assert!(l.live.is_none() && l.tools.unwrap().can_undo);
+    }
+
+    fn item_center(e: &Editor, item: Item) -> (f64, f64) {
+        let tb = e.layout(None).tools.unwrap();
+        let (r, _) = tb.items.iter().find(|(_, i)| *i == item).copied().unwrap();
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+
+    fn click(e: &mut Editor, item: Item, time: u32) {
+        let p = item_center(e, item);
+        e.press(p, time, None);
+        e.release(p, None);
+    }
+
+    fn selected() -> Editor {
+        let mut e = editor();
+        drag(&mut e, (400.0, 400.0), (900.0, 700.0), 0);
+        e
+    }
+
+    #[test]
+    fn clicking_toolbar_items_acts_like_their_keys() {
+        let mut e = selected();
+        click(&mut e, Item::Tool(Tool::Rect), 1000);
+        assert_eq!(e.tool, Some(Tool::Rect));
+        click(&mut e, Item::Tool(Tool::Rect), 2000);
+        assert_eq!(e.tool, None);
+        click(&mut e, Item::Tool(Tool::Pen), 3000);
+        click(&mut e, Item::Color(3), 4000);
+        assert_eq!((e.tool, e.color), (Some(Tool::Pen), 3));
+        assert_eq!(e.outcome, Outcome::Pending);
+
+        drag(&mut e, (450.0, 450.0), (600.0, 500.0), 5000);
+        assert_eq!(e.strokes.len(), 1);
+        let tb = e.layout(None).tools.unwrap();
+        assert!(tb.can_undo && !tb.can_redo);
+        click(&mut e, Item::Undo, 6000);
+        let tb = e.layout(None).tools.unwrap();
+        assert!(e.strokes.is_empty() && !tb.can_undo && tb.can_redo);
+        click(&mut e, Item::Redo, 7000);
+        let tb = e.layout(None).tools.unwrap();
+        assert!(e.strokes.len() == 1 && tb.can_undo && !tb.can_redo);
+    }
+
+    #[test]
+    fn pressing_the_toolbar_never_draws() {
+        let mut e = selected();
+        e.key(Key::Tool(Tool::Pen), no_mods());
+        let tb = e.layout(None).tools.unwrap();
+        // the pen button, and the padding of the panel around the buttons
+        click(&mut e, Item::Tool(Tool::Arrow), 1000);
+        assert_eq!(e.tool, Some(Tool::Arrow));
+        let pad = (tb.rect.x + 1.0, tb.rect.y + 1.0);
+        e.press(pad, 2000, None);
+        e.motion((pad.0 + 20.0, pad.1));
+        assert!(e.live.is_none());
+        e.release((pad.0 + 20.0, pad.1), None);
+        assert!(e.strokes.is_empty() && e.tool == Some(Tool::Arrow));
+        assert_eq!(e.sel, Some(Rect::new(400, 400, 500, 300)));
+    }
+
+    #[test]
+    fn releasing_off_the_item_does_nothing() {
+        let mut e = selected();
+        let p = item_center(&e, Item::Tool(Tool::Pen));
+        e.press(p, 1000, None);
+        assert_eq!(e.layout(None).tools.unwrap().pressed, Some(0));
+        e.motion((p.0, p.1 - 200.0));
+        assert_eq!(e.layout(None).tools.unwrap().pressed, Some(0));
+        assert_eq!(e.layout(None).tools.unwrap().hover, None);
+        e.release((p.0, p.1 - 200.0), None);
+        assert_eq!(e.tool, None);
+        assert_eq!(e.sel, Some(Rect::new(400, 400, 500, 300)));
+    }
+
+    #[test]
+    fn hovering_an_item_gives_its_tooltip() {
+        let mut e = selected();
+        e.motion(item_center(&e, Item::Tool(Tool::Pen)));
+        let tb = e.layout(None).tools.unwrap();
+        assert_eq!(tb.tip.as_ref().unwrap().1, "Pen   P");
+        assert!(tb.tip.as_ref().unwrap().0.y < tb.rect.y);
+        e.motion(item_center(&e, Item::Color(0)));
+        assert_eq!(e.layout(None).tools.unwrap().tip.unwrap().1, "Red   1");
+        e.motion(item_center(&e, Item::Undo));
+        assert_eq!(e.layout(None).tools.unwrap().tip.unwrap().1, "Undo   Ctrl+Z");
+        e.motion((10.0, 10.0));
+        assert!(e.layout(None).tools.unwrap().tip.is_none());
+    }
+
+    fn assert_on_monitor_clear_of_bar(e: &Editor, mon: Rect) {
+        let l = e.layout(None);
+        let tb = l.tools.unwrap();
+        let (bar, _) = l.bar.unwrap();
+        let on = |r: &RectF| {
+            r.x >= mon.x as f64 && r.y >= mon.y as f64 && r.x + r.w <= mon.right() as f64 && r.y + r.h <= mon.bottom() as f64
+        };
+        assert!(on(&tb.rect), "toolbar {:?} off {:?}", tb.rect, mon);
+        assert!(!tb.rect.overlaps(&bar), "toolbar {:?} overlaps bar {:?}", tb.rect, bar);
+        for (r, _) in &tb.items {
+            assert!(tb.rect.contains((r.x + 1.0, r.y + 1.0)));
+        }
+    }
+
+    #[test]
+    fn toolbar_stays_clear_of_the_bar_and_on_the_monitor() {
+        // a narrow selection: label, toolbar and bar all want the same strip
+        let mut e = editor();
+        drag(&mut e, (500.0, 500.0), (560.0, 540.0), 0);
+        assert_on_monitor_clear_of_bar(&e, Rect::new(0, 0, 2560, 1440));
+        // right edge of the left monitor, and the top of it
+        let mut e = editor();
+        drag(&mut e, (2400.0, 300.0), (2559.0, 400.0), 0);
+        assert_on_monitor_clear_of_bar(&e, Rect::new(0, 0, 2560, 1440));
+        let mut e = editor();
+        drag(&mut e, (2400.0, 0.0), (2559.0, 100.0), 0);
+        assert_on_monitor_clear_of_bar(&e, Rect::new(0, 0, 2560, 1440));
+        // the whole monitor (a click): everything inside
+        let mut e = editor();
+        drag(&mut e, (3000.0, 500.0), (3001.0, 500.0), 0);
+        assert_on_monitor_clear_of_bar(&e, Rect::new(2560, 180, 1920, 1080));
+        // top-left corner, tiny
+        let mut e = editor();
+        drag(&mut e, (0.0, 0.0), (20.0, 20.0), 0);
+        assert_on_monitor_clear_of_bar(&e, Rect::new(0, 0, 2560, 1440));
     }
 }

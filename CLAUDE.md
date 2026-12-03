@@ -31,6 +31,9 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
     With a tool active, a drag inside *or outside* the selection draws
     (clipped); handles still resize. Pixelate averages the pixels already on
     the canvas, on a grid anchored at the global origin.
+    The same actions are a clickable toolbar after the size label (`ui::Toolbar`,
+    icons in `wayland::paint_icon`); hovering a button shows a tooltip with its
+    shortcut. A click runs the button's key, so keys and buttons can't diverge.
   - `wayland.rs` — screencopy, layer-shell overlays, input → `Editor`,
     redraws only overlays whose old ∪ new layout bounds changed, cursor shapes.
     Runs on a calloop event loop (Wayland queue = one source); SCTK's

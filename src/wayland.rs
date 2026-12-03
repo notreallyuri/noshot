@@ -54,7 +54,7 @@ use smithay_client_toolkit::{
 use crate::draw::{self, Stroke, Tool};
 use crate::image::{Image, Rect, Shot};
 use crate::paint::{Box2, Canvas, Color, Font};
-use crate::ui::{self, Action, Cursor, Editor, Handle, Key, Layout, Mods, Outcome, RectF};
+use crate::ui::{self, Action, Cursor, Editor, Handle, Item, Key, Layout, Mods, Outcome, RectF};
 
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
@@ -67,6 +67,8 @@ const PANEL: Color = Color(22, 22, 26, 225);
 const PANEL_RIM: Color = Color(255, 255, 255, 40);
 const HOVER: Color = Color(255, 255, 255, 38);
 const PRESSED: Color = Color(255, 255, 255, 70);
+/// the drawing tool in use
+const ACTIVE: Color = Color(10, 132, 255, 200);
 const HANDLE_RING: Color = Color(0, 0, 0, 150);
 
 #[derive(Debug, Clone, Copy)]
@@ -353,6 +355,7 @@ impl Session {
 
 fn to_shape(c: Cursor) -> Shape {
     match c {
+        Cursor::Default => Shape::Default,
         Cursor::Crosshair => Shape::Crosshair,
         Cursor::Move => Shape::Move,
         Cursor::Grabbing => Shape::Grabbing,
@@ -583,15 +586,32 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
         centred_text(canvas, b, text);
     }
 
-    if let Some((rect, tool, color)) = &layout.tool {
-        let b = to_box(*rect);
-        panel(canvas, b, 6.0 * s);
-        let dot = draw::PALETTE[*color];
-        canvas.circle(b.x + 12.0 * s, b.y + b.h / 2.0, 5.0 * s, Color(255, 255, 255, 200));
-        canvas.circle(b.x + 12.0 * s, b.y + b.h / 2.0, 4.0 * s, dot);
-        if let Some(font) = font {
-            let baseline = b.y + (b.h + font.ascent(px) - font.descent(px)) / 2.0;
-            canvas.text(font, tool.name(), b.x + 22.0 * s, baseline.round(), px, Color::WHITE);
+    if let Some(tb) = &layout.tools {
+        panel(canvas, to_box(tb.rect), 8.0 * s);
+        for (i, (rect, item)) in tb.items.iter().enumerate() {
+            let b = to_box(*rect);
+            let active = match item {
+                Item::Tool(t) => tb.tool == Some(*t),
+                _ => false,
+            };
+            if tb.pressed == Some(i) {
+                canvas.rounded_rect(b, 6.0 * s, PRESSED);
+            } else if active {
+                canvas.rounded_rect(b, 6.0 * s, ACTIVE);
+            } else if tb.hover == Some(i) {
+                canvas.rounded_rect(b, 6.0 * s, HOVER);
+            }
+            let enabled = match item {
+                Item::Undo => tb.can_undo,
+                Item::Redo => tb.can_redo,
+                _ => true,
+            };
+            paint_icon(canvas, *item, b, s, tb.color, enabled);
+        }
+        if let Some((rect, text)) = &tb.tip {
+            let b = to_box(*rect);
+            panel(canvas, b, 6.0 * s);
+            centred_text(canvas, b, text);
         }
     }
 
@@ -605,6 +625,70 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
                 canvas.rounded_rect(b, 6.0 * s, HOVER);
             }
             centred_text(canvas, b, label);
+        }
+    }
+}
+
+/// A toolbar button's picture, drawn into its box `b` (physical px; `s` is
+/// the scale). `color` is the selected palette entry.
+fn paint_icon(canvas: &mut Canvas, item: Item, b: Box2, s: f32, color: usize, enabled: bool) {
+    let all = (0, 0, canvas.width, canvas.height);
+    let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+    // icon coordinates: logical px from the centre
+    let at = |x: f32, y: f32| (cx + x * s, cy + y * s);
+    let ink = if enabled { Color::WHITE } else { Color(255, 255, 255, 90) };
+    let line = 1.8 * s;
+    match item {
+        Item::Tool(Tool::Pen) => {
+            let wave: Vec<_> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    at(-7.0 + 14.0 * t, -3.5 * (t * std::f32::consts::TAU).sin())
+                })
+                .collect();
+            canvas.polyline(&wave, line, ink, all);
+        }
+        Item::Tool(Tool::Arrow) => {
+            canvas.polyline(&[at(-6.0, 6.0), at(3.0, -3.0)], line, ink, all);
+            canvas.triangle([at(7.0, -7.0), at(-0.5, -4.5), at(4.5, 0.5)], ink, all);
+        }
+        Item::Tool(Tool::Rect) => {
+            let ring = [at(-7.0, -5.0), at(7.0, -5.0), at(7.0, 5.0), at(-7.0, 5.0), at(-7.0, -5.0)];
+            canvas.polyline(&ring, line, ink, all);
+        }
+        Item::Tool(Tool::Marker) => {
+            let c = draw::PALETTE[draw::DEFAULT_COLOR + 1]; // yellow, like a highlighter
+            canvas.polyline(&[at(-6.0, 3.0), at(6.0, -3.0)], 6.0 * s, Color(c.0, c.1, c.2, if enabled { 150 } else { 60 }), all);
+        }
+        Item::Tool(Tool::Pixelate) => {
+            for (row, y) in [-6.0, -2.0, 2.0].into_iter().enumerate() {
+                for (col, x) in [-6.0, -2.0, 2.0].into_iter().enumerate() {
+                    let a = if (row + col) % 2 == 0 { 230 } else { 90 };
+                    let (px, py) = at(x, y);
+                    canvas.rounded_rect(Box2 { x: px, y: py, w: 4.0 * s, h: 4.0 * s }, 0.0, Color(255, 255, 255, a));
+                }
+            }
+        }
+        Item::Color(i) => {
+            if i == color {
+                canvas.circle(cx, cy, 8.5 * s, Color::WHITE);
+                canvas.circle(cx, cy, 7.0 * s, PANEL);
+            }
+            canvas.circle(cx, cy, 5.5 * s, draw::PALETTE[i]);
+        }
+        Item::Undo | Item::Redo => {
+            // three quarters of a circle with a head at its open end
+            let dir = if item == Item::Undo { 1.0 } else { -1.0 };
+            let arc: Vec<_> = (0..=14)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.25 - 1.25 * i as f32 / 14.0);
+                    at(dir * 5.5 * a.cos(), 1.5 - 5.5 * a.sin())
+                })
+                .collect();
+            canvas.polyline(&arc, line, ink, all);
+            let (hx, hy) = arc[0];
+            let tip = |x: f32, y: f32| (hx + dir * x * s, hy + y * s);
+            canvas.triangle([tip(-3.5, -1.5), tip(1.5, -3.5), tip(1.0, 2.0)], ink, all);
         }
     }
 }
@@ -979,8 +1063,14 @@ mod preview {
                 editor.key(Key::Color(4), m);
             }
             let layout = editor.layout(font.as_ref());
-            let (_, buttons) = layout.bar.clone().unwrap();
-            editor.motion((buttons[0].x + 4.0, buttons[0].y + 4.0)); // hover "Copy"
+            if std::env::var("NOSHOT_PREVIEW_DRAW").is_ok() {
+                // hover a toolbar button so its tooltip shows (the 4th: marker)
+                let (r, _) = layout.tools.as_ref().unwrap().items[3];
+                editor.motion((r.x + r.w / 2.0, r.y + r.h / 2.0));
+            } else {
+                let (_, buttons) = layout.bar.clone().unwrap();
+                editor.motion((buttons[0].x + 4.0, buttons[0].y + 4.0)); // hover "Copy"
+            }
             editor.layout(font.as_ref())
         };
 
