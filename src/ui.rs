@@ -10,7 +10,10 @@ use crate::paint::Font;
 
 /// Font size of the label and the buttons, in logical px.
 pub const TEXT_PX: f32 = 13.0;
-pub const LABEL_H: f64 = 24.0;
+/// The size label is exactly as tall as the toolbar next to it.
+pub const LABEL_H: f64 = TOOLBAR_H;
+/// Height of tooltips.
+const TIP_H: f64 = 24.0;
 const LABEL_PAD_X: f64 = 8.0;
 pub const BUTTON_H: f64 = 30.0;
 const BUTTON_PAD_X: f64 = 14.0;
@@ -30,6 +33,8 @@ const DOUBLE_CLICK_MS: u32 = 400;
 /// Toolbar buttons are square, this many logical px.
 pub const TOOL_SIZE: f64 = 28.0;
 const TOOL_PAD: f64 = 3.0;
+/// Height of the toolbar (and of the size label).
+pub const TOOLBAR_H: f64 = TOOL_SIZE + 2.0 * TOOL_PAD;
 const TOOL_GROUP_GAP: f64 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -541,9 +546,7 @@ impl Editor {
             h: LABEL_H,
         };
         let collides = bar.as_ref().is_some_and(|(b, _)| b.overlaps(&label));
-        // the toolbar is a little taller than the label and centred on it
-        let overhang = (TOOL_SIZE + 2.0 * TOOL_PAD - LABEL_H) / 2.0;
-        if label.y - overhang < mon.y as f64 + MARGIN || collides {
+        if label.y < mon.y as f64 + MARGIN || collides {
             label.x = (l + GAP)
                 .min(mon.right() as f64 - MARGIN - w)
                 .max(mon.x as f64 + MARGIN);
@@ -561,16 +564,16 @@ impl Editor {
             _ => None,
         };
 
-        // the toolbar sits right after the label, centred on it
+        // the toolbar sits right after the label, on the same top and bottom edges
         let tools = idle.then(|| {
             let slots = Item::ROW.len() as f64;
             let gaps = Item::ROW.iter().filter(|i| i.is_none()).count() as f64;
             let w = (slots - gaps) * TOOL_SIZE + gaps * TOOL_GROUP_GAP + 2.0 * TOOL_PAD;
-            let h = TOOL_SIZE + 2.0 * TOOL_PAD;
+            let h = TOOLBAR_H;
             let x = (label.x + label.w + 4.0)
                 .min(mon.right() as f64 - MARGIN - w)
                 .max(mon.x as f64 + MARGIN);
-            let mut y = label.y + (LABEL_H - h) / 2.0;
+            let mut y = label.y;
             // on a narrow selection it can run into the action bar: go past the bar
             if let Some((bar, _)) = &bar
                 && bar.overlaps(&RectF { x, y, w, h })
@@ -615,7 +618,7 @@ impl Editor {
                 let tx = (r.x + r.w / 2.0 - tw / 2.0)
                     .min(mon.right() as f64 - MARGIN - tw)
                     .max(mon.x as f64 + MARGIN);
-                let above = y - 4.0 - LABEL_H;
+                let above = y - 4.0 - TIP_H;
                 let ty = if above >= mon.y as f64 + MARGIN {
                     above
                 } else {
@@ -626,7 +629,7 @@ impl Editor {
                         x: tx,
                         y: ty,
                         w: tw,
-                        h: LABEL_H,
+                        h: TIP_H,
                     },
                     text,
                 )
@@ -1417,7 +1420,11 @@ mod tests {
         let l = e.layout(None);
         let tb = l.tools.as_ref().unwrap();
         assert_eq!((tb.tool, tb.color), (Some(Tool::Marker), 2));
-        assert!(tb.rect.x >= l.label.unwrap().0.x + 1.0);
+        let lab = l.label.unwrap().0;
+        assert!(tb.rect.x >= lab.x + 1.0);
+        // same height, same top and bottom edge
+        assert_eq!(lab.h, tb.rect.h);
+        assert_eq!(lab.y, tb.rect.y);
         e.press((150.0, 150.0), 0, None);
         e.motion((160.0, 150.0));
         let l = e.layout(None);

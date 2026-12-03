@@ -736,7 +736,7 @@ fn paint_layout(
 
     if let Some((rect, text)) = &layout.label {
         let b = to_box(*rect);
-        panel(canvas, b, tip_radius);
+        panel(canvas, b, big);
         centred_text(canvas, b, text, style.text);
     }
 
