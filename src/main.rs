@@ -1,4 +1,5 @@
 mod config;
+mod draw;
 mod hyprland;
 mod image;
 mod output;
@@ -15,7 +16,7 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Parser, ValueEnum};
 
 use crate::config::{Act, Config, SaveMode};
-use crate::image::{Rect, compose};
+use crate::image::{Image, Rect, compose};
 use crate::ui::Action;
 use crate::wayland::Session;
 
@@ -194,6 +195,15 @@ fn single_instance() -> Result<Option<File>> {
     }
 }
 
+/// Draw the overlay's annotations onto the composed selection, at the scale
+/// the composition came out at.
+fn annotate(image: &mut Image, area: Rect, strokes: &[draw::Stroke]) {
+    let scale = image.width as f64 / area.w.max(1) as f64;
+    let (width, height) = (image.width as usize, image.height as usize);
+    let mut canvas = paint::Canvas { data: &mut image.data, width, height };
+    draw::render(&mut canvas, strokes, (area.x as f64, area.y as f64), scale, area);
+}
+
 /// Ok(false) when the user cancelled or another capture is already running.
 fn run(cli: &Cli, s: &Settings) -> Result<bool> {
     let Some(lock) = single_instance()? else {
@@ -204,6 +214,7 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
     let mut session = Session::connect()?;
 
     let mut action = Action::Default;
+    let mut annotations = None;
     let image = match cli.mode {
         Mode::Region => {
             session.capture(None, s.cursor)?;
@@ -216,8 +227,9 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
             } else {
                 Vec::new()
             };
-            let Some((area, chosen)) = session.select(windows, s.instant)? else { return Ok(false) };
+            let Some((area, chosen, strokes)) = session.select(windows, s.instant)? else { return Ok(false) };
             action = chosen;
+            annotations = Some((area, strokes));
             compose(session.shots(), area)
         }
         Mode::Screen => {
@@ -236,6 +248,10 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
         }
     }
     .ok_or_else(|| anyhow!("the selection is not on any monitor"))?;
+    let mut image = image;
+    if let Some((area, strokes)) = annotations {
+        annotate(&mut image, area, &strokes);
+    }
 
     // the screen is ours again; everything from here is bookkeeping
     drop(session);

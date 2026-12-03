@@ -51,6 +51,7 @@ use smithay_client_toolkit::{
     },
 };
 
+use crate::draw::{self, Stroke, Tool};
 use crate::image::{Image, Rect, Shot};
 use crate::paint::{Box2, Canvas, Color, Font};
 use crate::ui::{self, Action, Cursor, Editor, Handle, Key, Layout, Mods, Outcome, RectF};
@@ -273,7 +274,7 @@ impl Session {
     /// with it. `None` when they cancel. With `instant`, letting go of the
     /// first drag finishes straight away. `windows` (topmost first) are what a
     /// click snaps to.
-    pub fn select(&mut self, windows: Vec<Rect>, instant: bool) -> Result<Option<(Rect, Action)>> {
+    pub fn select(&mut self, windows: Vec<Rect>, instant: bool) -> Result<Option<(Rect, Action, Vec<Stroke>)>> {
         let qh = self.app.qh.clone();
         let app = &mut self.app;
         app.font = Font::system();
@@ -340,9 +341,12 @@ impl Session {
         }
         self.conn.roundtrip()?;
 
-        Ok(match self.app.editor.take().map(|e| e.outcome) {
-            Some(Outcome::Done(r, action)) => Some((r, action)),
-            _ => None,
+        Ok(match self.app.editor.take() {
+            Some(e) => match e.outcome {
+                Outcome::Done(r, action) => Some((r, action, e.strokes())),
+                _ => None,
+            },
+            None => None,
         })
     }
 }
@@ -410,6 +414,18 @@ impl App {
             Keysym::Down => Key::Down,
             Keysym::c | Keysym::C if self.mods.ctrl => Key::Copy,
             Keysym::s | Keysym::S if self.mods.ctrl => Key::Save,
+            Keysym::z | Keysym::Z if self.mods.ctrl => if self.mods.shift { Key::Redo } else { Key::Undo },
+            Keysym::y | Keysym::Y if self.mods.ctrl => Key::Redo,
+            Keysym::p | Keysym::P if !self.mods.ctrl => Key::Tool(Tool::Pen),
+            Keysym::a | Keysym::A if !self.mods.ctrl => Key::Tool(Tool::Arrow),
+            Keysym::r | Keysym::R if !self.mods.ctrl => Key::Tool(Tool::Rect),
+            Keysym::m | Keysym::M if !self.mods.ctrl => Key::Tool(Tool::Marker),
+            Keysym::b | Keysym::B if !self.mods.ctrl => Key::Tool(Tool::Pixelate),
+            Keysym::_1 | Keysym::KP_1 => Key::Color(0),
+            Keysym::_2 | Keysym::KP_2 => Key::Color(1),
+            Keysym::_3 | Keysym::KP_3 => Key::Color(2),
+            Keysym::_4 | Keysym::KP_4 => Key::Color(3),
+            Keysym::_5 | Keysym::KP_5 => Key::Color(4),
             _ => return None,
         })
     }
@@ -508,6 +524,10 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
             }
         }
 
+        // drawings, clipped to the selection (what is outside it is cropped
+        // anyway), under the border so pixelate can't smear it
+        draw::render(canvas, layout.strokes.iter().chain(layout.live.as_ref()), (ox, oy), scale, part);
+
         // a border just inside each edge of the selection that lies on this monitor
         let t = ((1.5 * scale).round() as usize).max(1);
         let mut fill = |xa: usize, xb: usize, ya: usize, yb: usize| {
@@ -530,6 +550,7 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
             fill(x0, x1, y1.saturating_sub(t), y1);
         }
     }
+
 
     if layout.handles {
         let r = ui::HANDLE_R as f32 * s;
@@ -560,6 +581,18 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
         let b = to_box(*rect);
         panel(canvas, b, 6.0 * s);
         centred_text(canvas, b, text);
+    }
+
+    if let Some((rect, tool, color)) = &layout.tool {
+        let b = to_box(*rect);
+        panel(canvas, b, 6.0 * s);
+        let dot = draw::PALETTE[*color];
+        canvas.circle(b.x + 12.0 * s, b.y + b.h / 2.0, 5.0 * s, Color(255, 255, 255, 200));
+        canvas.circle(b.x + 12.0 * s, b.y + b.h / 2.0, 4.0 * s, dot);
+        if let Some(font) = font {
+            let baseline = b.y + (b.h + font.ascent(px) - font.descent(px)) / 2.0;
+            canvas.text(font, tool.name(), b.x + 22.0 * s, baseline.round(), px, Color::WHITE);
+        }
     }
 
     if let Some((bar, buttons)) = &layout.bar {
@@ -918,6 +951,33 @@ mod preview {
             editor.press((400.0, 300.0), 0, font.as_ref());
             editor.motion((1100.0, 720.0));
             editor.release((1100.0, 720.0), font.as_ref());
+            // NOSHOT_PREVIEW_DRAW=1: one stroke of every tool, in different colours
+            if std::env::var("NOSHOT_PREVIEW_DRAW").is_ok() {
+                let m = Mods::default();
+                let stroke = |editor: &mut Editor, tool, color, pts: &[(f64, f64)]| {
+                    editor.key(Key::Tool(tool), m);
+                    editor.key(Key::Color(color), m);
+                    editor.press(pts[0], 0, font.as_ref());
+                    for &p in &pts[1..] {
+                        editor.motion(p);
+                    }
+                    editor.release(*pts.last().unwrap(), font.as_ref());
+                    editor.key(Key::Tool(tool), m);
+                };
+                let wave: Vec<_> = (0..60).map(|i| (450.0 + i as f64 * 6.0, 380.0 + (i as f64 * 0.3).sin() * 30.0)).collect();
+                stroke(&mut editor, Tool::Pen, 0, &wave);
+                stroke(&mut editor, Tool::Arrow, 2, &[(500.0, 650.0), (760.0, 470.0)]);
+                stroke(&mut editor, Tool::Rect, 3, &[(800.0, 340.0), (1020.0, 450.0)]);
+                // a looping scribble: the overlap must not darken
+                let scribble: Vec<_> = (0..80)
+                    .map(|i| (480.0 + i as f64 * 5.0, 560.0 + (i as f64 * 0.5).sin() * 25.0))
+                    .chain([(880.0, 560.0), (480.0, 575.0)])
+                    .collect();
+                stroke(&mut editor, Tool::Marker, 1, &scribble);
+                stroke(&mut editor, Tool::Pixelate, 0, &[(800.0, 500.0), (1060.0, 690.0)]);
+                editor.key(Key::Tool(Tool::Arrow), m);
+                editor.key(Key::Color(4), m);
+            }
             let layout = editor.layout(font.as_ref());
             let (_, buttons) = layout.bar.clone().unwrap();
             editor.motion((buttons[0].x + 4.0, buttons[0].y + 4.0)); // hover "Copy"

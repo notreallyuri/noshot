@@ -2,6 +2,9 @@
 //! where the size label and the action bar go. Pure logic in logical
 //! compositor coordinates; wayland.rs feeds it events and paints the result.
 
+use std::rc::Rc;
+
+use crate::draw::{self, Stroke, Tool};
 use crate::image::Rect;
 use crate::paint::Font;
 
@@ -108,6 +111,12 @@ pub enum Key {
     Right,
     Up,
     Down,
+    /// Switch to a drawing tool, or back to selecting if it is the active one.
+    Tool(Tool),
+    /// Pick a palette colour.
+    Color(usize),
+    Undo,
+    Redo,
 }
 
 impl Key {
@@ -165,6 +174,11 @@ pub struct Layout {
     pub bar: Option<(RectF, Vec<RectF>)>,
     pub hover: Option<usize>,
     pub pressed: Option<usize>,
+    /// the active drawing tool and colour, next to the size label
+    pub tool: Option<(RectF, Tool, usize)>,
+    /// finished drawings, and the one being drawn
+    pub strokes: Rc<Vec<Stroke>>,
+    pub live: Option<Stroke>,
 }
 
 impl Layout {
@@ -181,6 +195,10 @@ impl Layout {
         if let Some((r, _)) = &self.bar {
             parts.push(r.outer());
         }
+        // drawings are clipped to the selection, so `sel` already covers them
+        if let Some((r, _, _)) = &self.tool {
+            parts.push(r.outer());
+        }
         parts.into_iter().reduce(|a, b| a.union(&b))
     }
 }
@@ -192,6 +210,8 @@ enum Drag {
     Move { start: (f64, f64), orig: Rect },
     Resize { handle: Handle, start: (f64, f64), orig: Rect },
     Button(usize),
+    /// drawing with the active tool; the stroke itself is `Editor::live`
+    Draw,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -214,6 +234,14 @@ pub struct Editor {
     last_press: Option<u32>,
     /// finish as soon as a drag ends, the way slurp does
     instant: bool,
+    /// the active drawing tool; only ever set while there is a selection
+    tool: Option<Tool>,
+    /// index into `draw::PALETTE`
+    color: usize,
+    strokes: Rc<Vec<Stroke>>,
+    /// undone strokes, for redo; cleared by drawing something new
+    undone: Vec<Stroke>,
+    live: Option<Stroke>,
     pub outcome: Outcome,
 }
 
@@ -238,6 +266,11 @@ impl Editor {
             pointer: None,
             last_press: None,
             instant,
+            tool: None,
+            color: draw::DEFAULT_COLOR,
+            strokes: Rc::new(Vec::new()),
+            undone: Vec::new(),
+            live: None,
             outcome: Outcome::Pending,
         }
     }
@@ -284,7 +317,17 @@ impl Editor {
     pub fn layout(&self, font: Option<&Font>) -> Layout {
         let candidate = self.candidate();
         let Some(sel) = self.sel.or(candidate) else {
-            return Layout { sel: None, handles: false, label: None, bar: None, hover: None, pressed: None };
+            return Layout {
+                sel: None,
+                handles: false,
+                label: None,
+                bar: None,
+                hover: None,
+                pressed: None,
+                tool: None,
+                strokes: self.strokes.clone(),
+                live: None,
+            };
         };
         let preview = candidate.is_some();
         let (l, t, r, b) = (sel.x as f64, sel.y as f64, sel.right() as f64, sel.bottom() as f64);
@@ -343,13 +386,23 @@ impl Editor {
             _ => None,
         };
 
+        // the tool indicator sits right after the label
+        let tool = self.tool.filter(|_| !preview).map(|t| {
+            let w = 26.0 + text_width(font, t.name());
+            let x = (label.x + label.w + 4.0).min(mon.right() as f64 - MARGIN - w).max(mon.x as f64 + MARGIN);
+            (RectF { x, y: label.y, w, h: LABEL_H }, t, self.color)
+        });
+
         Layout {
             sel: Some(sel),
-            handles: !preview && !matches!(self.drag, Drag::New { .. }),
+            handles: !preview && !matches!(self.drag, Drag::New { .. } | Drag::Draw),
             label: Some((label, text)),
             bar,
             hover,
             pressed,
+            tool,
+            strokes: self.strokes.clone(),
+            live: self.live.clone(),
         }
     }
 
@@ -396,10 +449,11 @@ impl Editor {
             Drag::Move { .. } => Cursor::Grabbing,
             Drag::Resize { handle, .. } => Cursor::Resize(handle),
             Drag::Button(_) => Cursor::Pointer,
+            Drag::Draw => Cursor::Crosshair,
             Drag::None => match self.pointer.map(|p| self.hit(p, font)) {
                 Some(Hit::Button(_)) => Cursor::Pointer,
                 Some(Hit::Handle(h)) => Cursor::Resize(h),
-                Some(Hit::Inside) => Cursor::Move,
+                Some(Hit::Inside) if self.tool.is_none() => Cursor::Move,
                 _ => Cursor::Crosshair,
             },
         }
@@ -417,6 +471,14 @@ impl Editor {
             Hit::Button(i) => self.drag = Drag::Button(i),
             Hit::Handle(handle) => {
                 self.drag = Drag::Resize { handle, start: p, orig: self.sel.expect("a handle implies a selection") }
+            }
+            // with a tool active a press inside draws, and so does one outside
+            // (the stroke is simply clipped to the selection); a new selection
+            // needs Escape first
+            Hit::Inside | Hit::Outside if self.tool.is_some() => {
+                self.last_press = None;
+                self.live = self.tool.map(|t| Stroke::new(t, self.color, p));
+                self.drag = Drag::Draw;
             }
             Hit::Inside => {
                 if self.last_press.is_some_and(|t| time.wrapping_sub(t) <= DOUBLE_CLICK_MS) {
@@ -463,6 +525,11 @@ impl Editor {
                 }
                 self.sel = Some(Rect::new(l, t, (r - l).max(1), (b - t).max(1)));
             }
+            Drag::Draw => {
+                if let Some(stroke) = &mut self.live {
+                    stroke.extend(p);
+                }
+            }
             Drag::Button(_) | Drag::None => {}
         }
     }
@@ -493,8 +560,22 @@ impl Editor {
                     }
                 }
             }
+            Drag::Draw => {
+                if let Some(mut stroke) = self.live.take() {
+                    stroke.extend(p);
+                    if stroke.is_meaningful() {
+                        Rc::make_mut(&mut self.strokes).push(stroke);
+                        self.undone.clear();
+                    }
+                }
+            }
             Drag::Move { .. } | Drag::Resize { .. } | Drag::None => {}
         }
+    }
+
+    /// The finished drawings, oldest first.
+    pub fn strokes(&self) -> Vec<Stroke> {
+        self.strokes.as_ref().clone()
     }
 
     pub fn cancel(&mut self) {
@@ -503,7 +584,41 @@ impl Editor {
 
     pub fn key(&mut self, key: Key, mods: Mods) {
         match key {
-            Key::Escape => self.cancel(),
+            Key::Escape => {
+                if self.drag == Drag::Draw {
+                    self.drag = Drag::None;
+                    self.live = None;
+                } else if self.tool.is_some() {
+                    self.tool = None;
+                } else {
+                    self.cancel();
+                }
+            }
+            Key::Tool(t) => {
+                // tools need a selection to draw in, and a free pointer
+                if self.sel.is_some() && self.drag == Drag::None {
+                    self.tool = if self.tool == Some(t) { None } else { Some(t) };
+                }
+            }
+            Key::Color(i) => {
+                if self.sel.is_some() && i < draw::PALETTE.len() {
+                    self.color = i;
+                }
+            }
+            Key::Undo => {
+                if self.drag == Drag::None
+                    && let Some(s) = Rc::make_mut(&mut self.strokes).pop()
+                {
+                    self.undone.push(s);
+                }
+            }
+            Key::Redo => {
+                if self.drag == Drag::None
+                    && let Some(s) = self.undone.pop()
+                {
+                    Rc::make_mut(&mut self.strokes).push(s);
+                }
+            }
             Key::Enter => self.finish(Action::Default),
             Key::Copy => self.finish(Action::Copy),
             Key::Save => self.finish(Action::Save),
@@ -718,7 +833,7 @@ mod tests {
         e.motion((100.0, 100.0));
         assert_eq!(e.layout(None).sel, Some(Rect::new(10, 40, 1200, 1380)));
         e.motion((2000.0, 100.0)); // no window there
-        assert_eq!(e.layout(None), Layout { sel: None, handles: false, label: None, bar: None, hover: None, pressed: None });
+        assert_eq!(e.layout(None), Layout { sel: None, handles: false, label: None, bar: None, hover: None, pressed: None, tool: None, strokes: e.strokes.clone(), live: None });
     }
 
     #[test]
@@ -745,5 +860,109 @@ mod tests {
         e.instant = true;
         drag(&mut e, (600.0, 600.0), (600.0, 600.0), 0);
         assert_eq!(e.outcome, Outcome::Done(Rect::new(500, 500, 400, 300), Action::Default));
+    }
+
+    fn no_mods() -> Mods {
+        Mods::default()
+    }
+
+    #[test]
+    fn tools_need_a_selection_and_toggle() {
+        let mut e = editor();
+        e.key(Key::Tool(Tool::Pen), no_mods());
+        assert_eq!(e.tool, None);
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        e.key(Key::Tool(Tool::Pen), no_mods());
+        assert_eq!(e.tool, Some(Tool::Pen));
+        e.key(Key::Tool(Tool::Arrow), no_mods());
+        assert_eq!(e.tool, Some(Tool::Arrow));
+        e.key(Key::Tool(Tool::Arrow), no_mods());
+        assert_eq!(e.tool, None);
+        e.key(Key::Tool(Tool::Rect), no_mods());
+        e.key(Key::Escape, no_mods());
+        assert_eq!((e.tool, e.outcome), (None, Outcome::Pending));
+        e.key(Key::Escape, no_mods());
+        assert_eq!(e.outcome, Outcome::Cancelled);
+    }
+
+    #[test]
+    fn drag_with_a_tool_draws_instead_of_moving() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        e.key(Key::Tool(Tool::Rect), no_mods());
+        drag(&mut e, (150.0, 120.0), (250.0, 180.0), 1000);
+        assert_eq!(e.sel, Some(Rect::new(100, 100, 200, 100)));
+        assert_eq!(e.strokes.len(), 1);
+        assert_eq!(e.strokes[0].points, vec![(150.0, 120.0), (250.0, 180.0)]);
+        // the selection can still be resized from a handle
+        drag(&mut e, (300.0, 200.0), (400.0, 260.0), 2000);
+        assert_eq!(e.sel, Some(Rect::new(100, 100, 300, 160)));
+        assert_eq!(e.strokes.len(), 1);
+        // and a drag that starts outside draws too
+        drag(&mut e, (50.0, 50.0), (150.0, 150.0), 3000);
+        assert_eq!(e.strokes.len(), 2);
+        assert_eq!(e.sel, Some(Rect::new(100, 100, 300, 160)));
+    }
+
+    #[test]
+    fn double_click_does_not_finish_while_drawing() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        e.key(Key::Tool(Tool::Pen), no_mods());
+        drag(&mut e, (200.0, 150.0), (200.0, 150.0), 1000);
+        drag(&mut e, (200.0, 150.0), (200.0, 150.0), 1100);
+        assert_eq!(e.outcome, Outcome::Pending);
+        assert_eq!(e.strokes.len(), 2); // two dots
+    }
+
+    #[test]
+    fn undo_redo_and_new_stroke_clears_redo() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        e.key(Key::Tool(Tool::Arrow), no_mods());
+        e.key(Key::Color(3), no_mods());
+        drag(&mut e, (120.0, 120.0), (200.0, 150.0), 1000);
+        drag(&mut e, (130.0, 130.0), (250.0, 190.0), 2000);
+        assert_eq!(e.strokes[0].color, 3);
+        e.key(Key::Undo, no_mods());
+        assert_eq!(e.strokes.len(), 1);
+        e.key(Key::Redo, no_mods());
+        assert_eq!(e.strokes.len(), 2);
+        e.key(Key::Undo, no_mods());
+        drag(&mut e, (110.0, 110.0), (160.0, 170.0), 3000);
+        e.key(Key::Redo, no_mods());
+        assert_eq!(e.strokes.len(), 2);
+        e.key(Key::Undo, no_mods());
+        e.key(Key::Undo, no_mods());
+        e.key(Key::Undo, no_mods());
+        assert!(e.strokes.is_empty());
+    }
+
+    #[test]
+    fn strokes_stay_put_when_the_selection_moves() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        e.key(Key::Tool(Tool::Pen), no_mods());
+        drag(&mut e, (150.0, 120.0), (250.0, 180.0), 1000);
+        let before = e.strokes();
+        e.key(Key::Right, no_mods());
+        assert_eq!(e.strokes(), before);
+    }
+
+    #[test]
+    fn layout_shows_tool_and_strokes() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        assert!(e.layout(None).tool.is_none());
+        e.key(Key::Tool(Tool::Marker), no_mods());
+        let l = e.layout(None);
+        let (r, t, c) = l.tool.unwrap();
+        assert_eq!((t, c), (Tool::Marker, 0));
+        assert!(r.x >= l.label.unwrap().0.x + 1.0);
+        e.press((150.0, 150.0), 0, None);
+        e.motion((160.0, 150.0));
+        assert!(e.layout(None).live.is_some() && e.layout(None).bar.is_none());
+        e.release((160.0, 150.0), None);
+        assert!(e.layout(None).live.is_none());
     }
 }
