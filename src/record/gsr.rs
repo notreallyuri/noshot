@@ -150,6 +150,10 @@ impl Engine for Gsr {
     }
 
     fn start(&self, spec: &Spec) -> Result<Start> {
+        // never take the socket from a live recorder: it would be unreachable
+        if let Some((pid, _)) = super::adopt::owners(&self.socket).first() {
+            bail!("a recorder (pid {pid}) is already running on {}", self.socket.display());
+        }
         // a leftover socket (a crashed recorder) would make gsr refuse to bind
         let _ = std::fs::remove_file(&self.socket);
         let log = OpenOptions::new().create(true).append(true).open(&self.log).context("opening the recorder log")?;

@@ -5,6 +5,7 @@
 //! every `noshot record…` call is a short-lived client that starts it, talks
 //! to its socket, or reads the state file.
 
+mod adopt;
 mod gsr;
 mod menu;
 mod menu_wl;
@@ -208,6 +209,63 @@ pub fn read_live(paths: &Paths) -> Option<State> {
     }
 }
 
+/// `read_live`, and failing that a recorder bound to our socket that has no
+/// state file (its client died first): its state is rebuilt and written, so
+/// from here on it is tracked like any other. Call it with the lock held, or
+/// when nobody could be starting (see `adopt_if_idle`): a recorder that is
+/// still waiting for the portal's picker looks the same.
+pub fn read_live_or_adopt(paths: &Paths) -> Option<State> {
+    let state = adopt::choose(read_live(paths), || adopt::find_orphan(paths))?;
+    if !paths.state.exists() {
+        eprintln!("noshot: adopting the untracked recorder (pid {})", state.pid);
+        let _ = write_state(paths, &state);
+    }
+    Some(state)
+}
+
+/// For `status`: adopt only if no other command holds the lock, since a
+/// command that is starting a recorder has not written its state yet.
+fn status_state(paths: &Paths) -> Option<State> {
+    let lock = File::create(&paths.lock).ok()?;
+    if lock.try_lock().is_ok() { read_live_or_adopt(paths) } else { read_live(paths) }
+}
+
+/// Catches SIGINT, SIGTERM and SIGHUP while a recorder is starting, so a
+/// Ctrl+C or a closing terminal can't kill the client between spawning gsr
+/// and writing the state file. (A handler, not SIG_IGN: ignoring would be
+/// inherited by gsr, and it stops on SIGINT.) The old handlers come back on drop.
+struct SignalGuard(Vec<(i32, libc::sigaction)>);
+
+extern "C" fn ignore_signal(_: i32) {}
+
+impl SignalGuard {
+    fn new() -> Self {
+        let mut saved = Vec::new();
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            // SAFETY: zeroed sigaction is valid; the handler does nothing
+            unsafe {
+                let mut new: libc::sigaction = std::mem::zeroed();
+                new.sa_sigaction = ignore_signal as extern "C" fn(i32) as usize;
+                libc::sigemptyset(&mut new.sa_mask);
+                let mut old: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(sig, &new, &mut old) == 0 {
+                    saved.push((sig, old));
+                }
+            }
+        }
+        Self(saved)
+    }
+}
+
+impl Drop for SignalGuard {
+    fn drop(&mut self) {
+        for (sig, old) in &self.0 {
+            // SAFETY: restores what sigaction returned
+            unsafe { libc::sigaction(*sig, old, std::ptr::null_mut()) };
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Status {
     recording: bool,
@@ -280,7 +338,7 @@ struct Notices {
 pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
     let paths = Paths::runtime();
     if command == Command::Status {
-        println!("{}", status_json(read_live(&paths).as_ref(), now()));
+        println!("{}", status_json(status_state(&paths).as_ref(), now()));
         return Ok(true);
     }
     let rec = &cfg.record;
@@ -291,7 +349,7 @@ pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
     let notices = Notices { saved: !args.no_notify && (args.notify || cfg.notify.on_save), info: !args.no_notify };
 
     let _lock = lock(&paths)?;
-    match (command, read_live(&paths)) {
+    match (command, read_live_or_adopt(&paths)) {
         (_, Some(state)) => stop(&paths, &engine, &state, &notices).map(|()| true),
         (Command::Stop, None) => {
             eprintln!("noshot: nothing is being recorded");
@@ -374,6 +432,7 @@ fn start(paths: &Paths, engine: &dyn Engine, args: &Args, rec: &Record, menu: Me
     // The state file is written once the recording has really begun, not
     // before: the widget treats a live pid as "recording", and while the
     // portal's picker is open nothing is being recorded yet.
+    let signals = SignalGuard::new();
     match engine.start(&spec)? {
         Start::Cancelled => Ok(false),
         Start::Running { pid } => {
@@ -387,6 +446,7 @@ fn start(paths: &Paths, engine: &dyn Engine, args: &Args, rec: &Record, menu: Me
                 paused: false,
             };
             write_state(paths, &state)?;
+            drop(signals);
             if duration > 0 {
                 spawn_timer(&state, duration, rec, notices);
             }
@@ -447,7 +507,7 @@ pub fn run_timer(args: &[String]) -> Result<()> {
     let engine = gsr::Gsr::new(binary, &paths.socket, &paths.log);
     let result = (|| {
         let _lock = lock(&paths)?;
-        match read_live(&paths) {
+        match read_live_or_adopt(&paths) {
             Some(state) if same_recording(Some(&state), pid, start) => stop(&paths, &engine, &state, &notices),
             _ => Ok(()),
         }
