@@ -25,7 +25,7 @@ pub struct Done {
 pub fn run(style: &Style, input: Input, after: &mut dyn FnMut(&mut Strip, Vec<Action>)) -> Result<Done> {
     let (font, base_px) = menu_wl::load_font(style);
     let strip = Strip::new(input, base_px, &menu_wl::measurer(&font));
-    match menu_wl::show(Panel::Strip(strip), style, font, after)? {
+    match menu_wl::show(Panel::Strip(Box::new(strip)), style, font, after)? {
         menu_wl::Finished::Strip(outcome, stop_after) => Ok(Done { outcome: outcome.unwrap_or(Outcome::Restore), stop_after }),
         menu_wl::Finished::Hub(_) => unreachable!("a strip was shown"),
     }

@@ -71,6 +71,8 @@ pub trait Engine {
 pub enum Command {
     /// Start if nothing records, stop otherwise.
     Toggle,
+    /// `record-menu`: start (through the Hub) if nothing records, else the live strip.
+    Menu,
     Stop,
     /// Pause, or resume if paused.
     Pause,
@@ -372,6 +374,7 @@ pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
     let _lock = lock(&paths)?;
     match (command, read_live_or_adopt(&paths)) {
         (Command::Pause, Some(state)) => pause(&paths, &engine, &state, &notices).map(|()| true),
+        (Command::Menu, Some(state)) => live_strip(&paths, &engine, &state, cfg, &notices).map(|()| true),
         (_, Some(state)) => stop(&paths, &engine, &state, &notices).map(|()| true),
         (Command::Stop | Command::Pause, None) => {
             eprintln!("noshot: nothing is being recorded");
@@ -381,7 +384,7 @@ pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
             Ok(false)
         }
         _ => {
-            let show_menu = rec.menu && command == Command::Toggle && args.is_plain();
+            let show_menu = rec.menu && matches!(command, Command::Toggle | Command::Menu) && args.is_plain();
             let menu = |rec: &Record| -> Result<Option<menu::Choices>> {
                 if show_menu { menu_wl::run(&cfg.style, rec) } else { Ok(Some(menu::Choices::from_config(rec))) }
             };
@@ -595,19 +598,114 @@ pub fn run_timer(args: &[String]) -> Result<()> {
     }
 }
 
-/// Pause, or resume if paused: the engine, then the state file and the clock.
+/// Pause, or resume if paused.
 fn pause(paths: &Paths, engine: &dyn Engine, state: &State, notices: &Notices) -> Result<()> {
+    set_pause(paths, engine, state, !state.paused, notices.info)
+}
+
+/// Pause or resume: the engine, then the state file and the clock.
+fn set_pause(paths: &Paths, engine: &dyn Engine, state: &State, paused: bool, notify: bool) -> Result<()> {
     if state.mode != "record" {
         bail!("only a recording can be paused, not the replay buffer");
     }
-    let paused = !state.paused;
     engine.set_paused(state, paused)?;
     write_state(paths, &State { paused, ..state.clone() })?;
     let mut clock = clock::read(&paths.clock);
     if paused { clock.pause(now_f64()) } else { clock.resume(now_f64()) }
     clock::write(&paths.clock, &clock)?;
-    if notices.info {
+    if notify {
         output::notify("Recording", if paused { "Paused" } else { "Resumed" }, None);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- live strip
+
+/// Whether `args` (a process's command line) is the auto-stop timer for the
+/// recording `pid`/`start`.
+fn is_timer_for(args: &[String], pid: u32, start: u64) -> bool {
+    args.get(1).is_some_and(|a| a == TIMER) && args.get(2) == Some(&pid.to_string()) && args.get(3) == Some(&start.to_string())
+}
+
+fn timer_running(pid: u32, start: u64) -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+    dir.flatten().any(|e| {
+        e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            && std::fs::read(e.path().join("cmdline")).is_ok_and(|raw| is_timer_for(&adopt::split_cmdline(&raw), pid, start))
+    })
+}
+
+/// `record-menu` during a recording: pause (unless it is paused already),
+/// show the strip, then do what it asks. Mute switches are applied while it is
+/// open; a new auto-stop limit is written to the clock file when it closes.
+fn live_strip(paths: &Paths, engine: &dyn Engine, state: &State, cfg: &Config, notices: &Notices) -> Result<()> {
+    if state.mode != "record" {
+        bail!("only a recording has a strip, not the replay buffer");
+    }
+    let was_paused = state.paused;
+    if !was_paused {
+        set_pause(paths, engine, state, true, false)?;
+    }
+    let resume = |why: &str| {
+        if let Err(e) = set_pause(paths, engine, &State { paused: true, ..state.clone() }, false, false) {
+            eprintln!("noshot: could not resume after {why}: {e:#}");
+        }
+    };
+
+    let clock = clock::read(&paths.clock);
+    let audio = clock.audio.clone().unwrap_or_default();
+    let input = strip::Input {
+        recorded: clock.active_secs(state.start, now_f64()),
+        stop_after: clock.stop_after,
+        mic: audio.mic,
+        desktop: audio.desktop,
+        live: audio.live,
+    };
+    let shown = strip_wl::run(&cfg.style, input, &mut |strip, actions| {
+        for strip::Action::Mute { which, muted } in actions {
+            let result = audio::set_mute(&audio, which, muted).and_then(|()| {
+                // what is muted is kept in the clock file, so the strip opens right next time
+                let mut c = clock::read(&paths.clock);
+                if let Some(a) = &mut c.audio {
+                    match which {
+                        audio::Which::Mic => a.mic = !muted,
+                        audio::Which::Desktop => a.desktop = !muted,
+                    }
+                }
+                clock::write(&paths.clock, &c)
+            });
+            if let Err(e) = result {
+                eprintln!("noshot: switching the {which:?} audio failed: {e:#}");
+                strip.force(which, muted);
+            }
+        }
+    });
+    let done = match shown {
+        Ok(d) => d,
+        Err(e) => {
+            if !was_paused {
+                resume("the strip failed");
+            }
+            return Err(e);
+        }
+    };
+
+    // a new auto-stop limit; a timer is needed if there wasn't one running
+    if done.stop_after != clock.stop_after {
+        let mut c = clock::read(&paths.clock);
+        c.stop_after = done.stop_after;
+        clock::write(&paths.clock, &c)?;
+        if let Some(secs) = done.stop_after
+            && !timer_running(state.pid, state.start)
+        {
+            spawn_timer(state, secs as u32, &cfg.record, notices);
+        }
+    }
+    match done.outcome {
+        strip::Outcome::Resume => resume("closing the strip"),
+        strip::Outcome::Restore if !was_paused => resume("closing the strip"),
+        strip::Outcome::Restore | strip::Outcome::StayPaused => {}
+        strip::Outcome::Stop => return stop(paths, engine, &State { paused: true, ..state.clone() }, notices),
     }
     Ok(())
 }
@@ -811,6 +909,16 @@ mod tests {
         assert!(!same_recording(Some(&State { start: 1005, ..s.clone() }), 4242, 1000));
         // a replay buffer is not a recording
         assert!(!same_recording(Some(&State { mode: "replay".into(), ..s }), 4242, 1000));
+    }
+
+    #[test]
+    fn timer_processes_are_recognised() {
+        let a = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert!(is_timer_for(&a("/bin/noshot __record-timer 4242 1000 true true gpu-screen-recorder"), 4242, 1000));
+        assert!(!is_timer_for(&a("/bin/noshot __record-timer 4242 1000 true true x"), 4243, 1000));
+        assert!(!is_timer_for(&a("/bin/noshot __record-timer 4242 1000 true true x"), 4242, 1001));
+        assert!(!is_timer_for(&a("/bin/noshot record 4242 1000"), 4242, 1000));
+        assert!(!is_timer_for(&a("noshot"), 4242, 1000));
     }
 
     /// An engine that only remembers what it was asked.

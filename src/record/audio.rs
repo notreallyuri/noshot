@@ -237,7 +237,8 @@ pub fn set_mute(route: &Audio, which: Which, muted: bool) -> Result<()> {
     bail!("could not set the mute of the loopback (module {module})")
 }
 
-/// Whether a loopback is muted right now (for checks and tests).
+/// Whether a loopback is muted right now (for tests).
+#[cfg(test)]
 pub fn is_muted(route: &Audio, which: Which) -> Result<bool> {
     let module = match which {
         Which::Mic => route.mic_module,

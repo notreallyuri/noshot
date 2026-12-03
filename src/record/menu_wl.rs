@@ -58,7 +58,7 @@ const BTN_LEFT: u32 = 0x110;
 pub fn run(style: &Style, rec: &Record) -> Result<Option<Choices>> {
     let (font, base_px) = load_font(style);
     let menu = Menu::new(Choices::from_config(rec), base_px, &measurer(&font));
-    match show(Panel::Hub(menu), style, font, &mut |_, _| ())? {
+    match show(Panel::Hub(Box::new(menu)), style, font, &mut |_, _| ())? {
         Finished::Hub(Some(Outcome::Record(c))) => Ok(Some(c)),
         _ => Ok(None),
     }
@@ -81,8 +81,8 @@ pub(super) fn measurer(font: &Option<Font>) -> impl Fn(&str, f64) -> f64 + '_ {
 
 /// What is on the surface.
 pub(super) enum Panel {
-    Hub(Menu),
-    Strip(Strip),
+    Hub(Box<Menu>),
+    Strip(Box<Strip>),
 }
 
 /// How the surface ended.

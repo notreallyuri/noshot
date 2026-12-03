@@ -153,6 +153,8 @@ enum Mode {
     All,
     /// Start recording the screen, or stop if one is running.
     Record,
+    /// The recording menu: the options before a recording, the live strip during one.
+    RecordMenu,
     /// Stop the recording and save it.
     RecordStop,
     /// Pause the recording, or resume it if paused.
@@ -165,6 +167,7 @@ impl Mode {
     fn record_command(self) -> Option<record::Command> {
         match self {
             Mode::Record => Some(record::Command::Toggle),
+            Mode::RecordMenu => Some(record::Command::Menu),
             Mode::RecordStop => Some(record::Command::Stop),
             Mode::RecordPause => Some(record::Command::Pause),
             Mode::Status => Some(record::Command::Status),
@@ -319,7 +322,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// `record`, `record-stop`, `record-pause` and `status`: no screenshot settings, no overlay,
+/// `record`, `record-menu`, `record-stop`, `record-pause` and `status`: no screenshot settings, no overlay,
 /// and not the screenshot lock — a screenshot during a recording must work.
 fn record_main(command: record::Command, cli: &Cli, cfg: &Config) -> ExitCode {
     let args = record::Args {
@@ -426,7 +429,7 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
             let area = shots.iter().map(|s| s.logical).reduce(|a, b| a.union(&b)).unwrap_or(Rect::new(0, 0, 0, 0));
             compose(shots, area)
         }
-        Mode::Record | Mode::RecordStop | Mode::RecordPause | Mode::Status => unreachable!("dispatched in main"),
+        Mode::Record | Mode::RecordMenu | Mode::RecordStop | Mode::RecordPause | Mode::Status => unreachable!("dispatched in main"),
     }
     .ok_or_else(|| anyhow!("the selection is not on any monitor"))?;
     let mut image = image;
