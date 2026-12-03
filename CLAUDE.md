@@ -22,7 +22,7 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
 - **Modules:**
   - `ui.rs` — the selection editor, pure logic (no Wayland): drag / move /
     resize / handles / keys / double-click, and where the size label and the
-    Copy·Save·Search·Cancel bar go. Unit-tested; put interaction changes here first.
+    Copy·Save·Search·Text·Cancel bar go. Unit-tested; put interaction changes here first.
   - `draw.rs` — annotation tools (`P` pen, `A` arrow, `R` rectangle, `M`
     marker, `B` pixelate; `1`–`5` colours; `Ctrl+Z` / `Ctrl+Shift+Z` undo and
     redo; Esc or the tool's key again leaves the tool). Strokes are in global
@@ -49,6 +49,13 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
     nor copies the PNG. The capture goes to a public host: say so in docs.
     circles, thick lines, triangles, pixelate, outlines, soft shadows, fontdue text).
     `Color` parses `#rrggbb[aa]`. Font comes from `fc-match` with the `[style] font` pattern.
+  - `ocr.rs` — text recognition (`region --ocr`, the Text button, `Ctrl+T`):
+    PaddleOCR PP-OCRv5 (DB detector + *Latin* CTC recognizer, so Portuguese
+    accents work) run by pure-Rust `rten`; the pipeline around the models
+    (preprocess, DB box extraction, row ordering, CTC decode) is ours and unit
+    tested. Runs after the overlay closes, like save/search; the text goes to
+    the clipboard via `output::copy_text`. Models are downloaded on first use
+    (see Library notes).
   - `output.rs` — save, save-as dialog, clipboard, notifications.
   - `hyprland.rs` — IPC socket queries. `windows()` lists the snap targets,
     topmost first. Hyprland's `visible` flag is true even on hidden
@@ -74,6 +81,20 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
   the action. `notify.on_save` (default on) does notify after saving.
 
 ## Library notes
+
+- OCR: `rten` 0.28 (+ `rten-tensor`) loads the ONNX models directly; no
+  onnxruntime, so the binary has no extra shared-library dependency (it grew
+  by about 6.5 MB). Models come from RapidOCR's ModelScope hosting
+  (`https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/`),
+  cached in `[ocr] models_dir` or `$XDG_CACHE_HOME/noshot` (`~/.cache/noshot`),
+  written atomically and verified against SHA-256 pins in `ocr.rs`:
+  `onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx` (4d97c44a...),
+  `onnx/PP-OCRv5/rec/latin_PP-OCRv5_rec_mobile.onnx` (b20bd37c...),
+  `paddle/PP-OCRv5/rec/latin_PP-OCRv5_rec_mobile/ppocrv5_latin_dict.txt`
+  (3c0a8a79...). To change a model, update URL path, size and hash together.
+  The rejected `ocrs` crate only knows an ASCII alphabet (accents became `?`).
+  Preview: `NOSHOT_OCR_IN=img.png cargo test ocr_file --release -- --ignored
+  --nocapture` (8-bit PNGs only).
 
 - smithay-client-toolkit 0.21 uses `delegate_dispatch2!` (a blanket
   `Dispatch` impl). Our own protocol objects therefore implement SCTK's
@@ -107,7 +128,8 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
 
 ## State and roadmap
 
-Done: reverse image search (see `search.rs`; SUPER+SHIFT+A calls
+Done: OCR text action (see `ocr.rs`; the `shot_ocr` bind calls
+`region --ocr` on this binary), reverse image search (see `search.rs`; SUPER+SHIFT+A calls
 `region --search` on this binary), freeze + region editor (move, resize, handles, arrow nudge, size label,
 action bar, held arrows repeat), drawing tools (see `draw.rs`; no text tool
 yet), window snapping (hover highlights the window, a click takes it,
@@ -116,12 +138,11 @@ config (incl. `[style]` for the overlay's look), notifications with actions. Pri
 ALT+Print (`region --instant`, in place of the Lua `window --pick`) use this
 binary.
 
-Still on the old Lua script: OCR, edit (satty), recording, replay.
+Still on the old Lua script: edit (satty), recording, replay.
 
 Next, in order:
-1. OCR (tesseract) as an overlay action, and move SHIFT+Print
-   (`region --edit`, satty) onto the built-in drawing tools; then retire the
-   Lua screenshot code.
+1. Move SHIFT+Print (`region --edit`, satty) onto the built-in drawing tools;
+   then retire the Lua screenshot code.
 2. Recording, built into noshot. Decided: no gpu-screen-recorder(-ui) or
    other external recorder — the app should be complete by itself. Pick the
    capture/encode approach before porting anything from the Lua script.

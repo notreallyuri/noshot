@@ -2,6 +2,7 @@ mod config;
 mod draw;
 mod hyprland;
 mod image;
+mod ocr;
 mod output;
 mod paint;
 mod search;
@@ -65,6 +66,11 @@ struct Cli {
     #[arg(long)]
     search: bool,
 
+    /// Make text recognition (OCR) the default action: read the text in the
+    /// capture and copy it (nothing is saved).
+    #[arg(long, conflicts_with = "search")]
+    ocr: bool,
+
     /// Notify on every success, whatever the config says.
     #[arg(long, conflicts_with = "no_notify")]
     notify: bool,
@@ -114,8 +120,10 @@ struct Settings {
     notify_copy: bool,
     notify_errors: bool,
     search: bool,
+    ocr: bool,
     notify_search: bool,
     search_cfg: config::Search,
+    ocr_cfg: config::Ocr,
     style: config::Style,
 }
 
@@ -135,6 +143,8 @@ impl Settings {
             notify_copy: !cli.no_notify && (cli.notify || cfg.notify.on_copy),
             notify_errors: !cli.no_notify && !cli.stdout && cfg.notify.errors,
             search: cli.search,
+            ocr: cli.ocr,
+            ocr_cfg: std::mem::take(&mut cfg.ocr),
             notify_search: !cli.no_notify,
             search_cfg: std::mem::take(&mut cfg.search),
             style: cfg.style,
@@ -283,9 +293,16 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
         return Ok(true);
     }
 
-    let action = if action == Action::Default && s.search { Action::Search } else { action };
+    let action = match action {
+        Action::Default if s.search => Action::Search,
+        Action::Default if s.ocr => Action::Text,
+        a => a,
+    };
     if action == Action::Search {
         return search(&png, s).map(|()| true);
+    }
+    if action == Action::Text {
+        return text(&image, s).map(|()| true);
     }
 
     // a button picked in the overlay does exactly that, whatever the default is
@@ -293,7 +310,7 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
         Action::Copy => (true, false),
         Action::Save => (false, true),
         Action::Default => (s.copy, s.save),
-        Action::Search => unreachable!("handled above"),
+        Action::Search | Action::Text => unreachable!("handled above"),
     };
 
     // copy first: it's instant, and the save dialog may sit open a while
@@ -340,6 +357,28 @@ fn search(png: &[u8], s: &Settings) -> Result<()> {
     }
     if s.notify_search {
         output::notify("Reverse search", "Opened Google Lens — image URL copied", None);
+    }
+    Ok(())
+}
+
+/// Read the text in the capture and copy it.
+fn text(image: &Image, s: &Settings) -> Result<()> {
+    let notify_title = "OCR";
+    let mut fetching = || {
+        if s.notify_search {
+            output::notify(notify_title, "Downloading OCR models (one time)…", None);
+        }
+    };
+    let text = ocr::recognize(image, &s.ocr_cfg, &mut fetching)?;
+    if text.is_empty() {
+        if s.notify_search {
+            output::notify(notify_title, "No text found in the capture", None);
+        }
+        return Ok(());
+    }
+    output::copy_text(&text).context("copying the recognized text")?;
+    if s.notify_search {
+        output::notify("OCR — text copied", &ocr::preview(&text, 120), None);
     }
     Ok(())
 }

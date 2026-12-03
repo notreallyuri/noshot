@@ -21,6 +21,7 @@ pub struct Config {
     pub region: Region,
     pub capture: Capture,
     pub search: Search,
+    pub ocr: Ocr,
     pub style: Style,
 }
 
@@ -128,6 +129,15 @@ impl Default for Search {
             browser: String::new(),
         }
     }
+}
+
+/// Text recognition (the Text action).
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ocr {
+    /// Where the OCR models are kept; empty means `$XDG_CACHE_HOME/noshot`
+    /// (`~/.cache/noshot`). They are downloaded there on first use.
+    pub models_dir: String,
 }
 
 /// How the overlay looks. Colours are `"#rrggbb"` or `"#rrggbbaa"`.

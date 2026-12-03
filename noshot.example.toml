@@ -46,6 +46,11 @@ url = "https://catbox.moe/user/api.php"
 field = "fileToUpload"
 fields = { reqtype = "fileupload" }
 
+[ocr]
+# The Text action reads the capture with a built-in engine (Latin alphabet:
+# English, Portuguese, ...). Its two models (~12 MB) are downloaded once.
+models_dir = ""   # "" means $XDG_CACHE_HOME/noshot (~/.cache/noshot)
+
 [style]
 # Colours are "#rrggbb" or "#rrggbbaa".
 accent = "#0a84ff"            # active tool, the Copy button, pressed states

@@ -416,6 +416,7 @@ impl App {
             Keysym::c | Keysym::C if self.mods.ctrl => Key::Copy,
             Keysym::s | Keysym::S if self.mods.ctrl => Key::Save,
             Keysym::f | Keysym::F if self.mods.ctrl => Key::Search,
+            Keysym::t | Keysym::T if self.mods.ctrl => Key::Text,
             Keysym::z | Keysym::Z if self.mods.ctrl => if self.mods.shift { Key::Redo } else { Key::Undo },
             Keysym::y | Keysym::Y if self.mods.ctrl => Key::Redo,
             Keysym::p | Keysym::P if !self.mods.ctrl => Key::Tool(Tool::Pen),
