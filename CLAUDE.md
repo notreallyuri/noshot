@@ -81,6 +81,24 @@ records and forwards its screenshot modes here.
     Resumed (`--no-notify` silences; the replay buffer can't pause). `status` `elapsed` stays
     wall time since `start` (as in Lua: it keeps counting while paused). Stopping while paused
     works directly (checked), no resume needed.
+    **Replay** (`replay`, `replay-save`): same gsr, state file, lock, socket, SignalGuard and
+    orphan adoption as a recording (`adopt::state_from_args` already reads `-r` as `replay`).
+    `replay` toggles: gsr `-r secs -replay-storage ram|disk -c mp4 -o <dir>` (`-o` is the
+    *directory*; `[record] dir` or `--dir`), state `mode=replay`, `file` = that dir, no
+    clock file, no timer. Length `--seconds` / `replay_seconds` (2..86400); target `--output` /
+    `--focused` / `--pick`, else `replay_target` (`focused` = Hyprland's focused monitor, `pick`
+    = portal, else a monitor name). Ready = the socket has existed 0.8 s without gsr exiting
+    (no output file to wait for). **Audio is the devices directly** (`--audio` / `--mic` or
+    the config defaults, like Lua), not the PipeWire routing: a replay can't pause, so no
+    strip, nothing to mute live. `replay-save [--seconds N]` sends IPC `save-replay` (with
+    `data: {"seconds": N}` only when given; 1..86400) and the reply's `data` is the clip's real
+    path (gsr names it `Replay_<timestamp>.mp4`; `name_format` does not apply; two saves in the
+    same second share a name) -> `__notify-saved` (Open / Show in folder / Delete). No socket
+    (Lua-started buffer): SIGUSR1, no path, `--seconds` refused. One recorder at a time, with
+    clear errors instead of Lua's "any toggle stops whatever runs": `record` while replay
+    runs, `replay` while recording runs, `replay-save` with a recording or nothing running,
+    `record-pause` / `record-menu` on a replay all refuse. `record-stop` stops a replay too
+    (notifies "Replay buffer stopped"; nothing is saved by stopping).
     **Clock file** `$XDG_RUNTIME_DIR/noshot-record.json` (`clock.rs`, noshot-only, atomic
     writes; the state file gets no new keys): `{"paused_total", "paused_since"|null,
     "stop_after"|null, "audio"|null}`, seconds as floats, epoch for `paused_since`.
@@ -247,17 +265,19 @@ binary.
 The Lua script's screenshot code is retired: `~/.local/bin/noshot` (Lua) only
 does recording / replay (`record`, `replay`, ...) and forwards `region`,
 `screen`, `window`, `all` (translated flags, `noshot/forward.lua`) to this
-binary. Still on the Lua script: replay (record, record-stop, record-pause, status are in this binary but the keybinds still call the Lua script until phase 4).
+binary. Nothing is left only in the Lua script: record, record-stop, record-pause,
+replay, replay-save and status are all in this binary, but the keybinds still call the Lua
+script until phase 4.
 
 Recording (gpu-screen-recorder, plan in `docs/recording.md`): phase 1 done
 (`record` toggle with the portal picker by default, `--pick` / `--window` /
 `--focused` / `--output`, `--audio`, `--mic`, `--no-cursor`, `--fps`,
-`--quality`, `--codec`, `record-stop`, `status`, `[record]` config; the Lua
-script still does replay). Pause (`record-pause`), PipeWire audio routing, the live strip and
-`record-menu` are done too (the keybind for `record-menu` is still to be added).
+`--quality`, `--codec`, `record-stop`, `status`, `[record]` config). Pause (`record-pause`), PipeWire audio routing, the live strip and
+`record-menu` are done too (the keybind for `record-menu` is still to be added), and phase 3,
+replay (`replay`, `replay-save`).
 
 Next, in order:
-1. Recording: phase 3 (replay), phase 4 (switch over); see `docs/recording.md`.
+1. Recording: phase 4 (switch over); see `docs/recording.md`.
    (Region recording, `--region`, is done; it has no keybind yet.)
 
 Known gaps: rotated monitors only warn.

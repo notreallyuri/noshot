@@ -198,12 +198,12 @@ pub struct Record {
     pub mic: bool,
     pub audio_device: String,
     pub mic_device: String,
-    /// Replay buffer length (not used yet).
+    /// Replay buffer length in seconds (`replay`, `--seconds` for one run).
     pub replay_seconds: u32,
     pub replay_storage: ReplayStorage,
     /// What a plain `record` captures.
     pub target: RecordTarget,
-    /// What `replay` captures: "focused", "pick" or a monitor name (not used yet).
+    /// What `replay` captures: "focused", "pick" or a monitor name.
     pub replay_target: String,
     /// Remember the picker's choice and skip the dialog next time.
     pub portal_restore: bool,
@@ -220,6 +220,16 @@ pub struct Record {
 pub enum ReplayStorage {
     Ram,
     Disk,
+}
+
+impl ReplayStorage {
+    /// The value of gsr's `-replay-storage`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReplayStorage::Ram => "ram",
+            ReplayStorage::Disk => "disk",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -303,6 +313,10 @@ impl Record {
             self.duration <= 86400,
             "record.duration must be at most 86400 seconds, not {}",
             self.duration
+        );
+        anyhow::ensure!(
+            !self.replay_target.trim().is_empty(),
+            "record.replay_target must be \"focused\", \"pick\" or a monitor name"
         );
         anyhow::ensure!(!self.binary.is_empty(), "record.binary must not be empty");
         Ok(())

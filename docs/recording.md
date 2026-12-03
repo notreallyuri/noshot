@@ -198,6 +198,27 @@ everything the Lua script does today, so the Lua script can be dropped.
 - Recording variant of the overlay: the editor's `Mode::Record`; the preview test renders it
   with `NOSHOT_PREVIEW_RECORD=1` (the input PNG must be RGBA).
 
+### Facts found while building replay
+
+- A replay buffer's `-o` is a directory and `-c mp4` is needed. gsr creates the `-ipc`
+  socket at once and prints nothing that says "capturing now" (only encoder setup lines), so
+  noshot counts the buffer as running once the socket has existed 0.8 s and gsr is still alive.
+  The portal picker path could not be exercised; there the same wait applies, so with `pick`
+  the state may be written while the picker is still open (a dismissed picker makes gsr exit
+  and the state goes stale and is cleaned up as usual).
+- `save-replay` replies `{"result":"ok","data":"<path>"}`; the file is named
+  `Replay_%Y-%m-%d_%H-%M-%S.mp4` by gsr in the `-o` directory (two saves in one second
+  overwrite each other). `data: {"seconds": n}` limits the clip; a value larger than the buffer
+  gives the whole buffer (999 on a 5 s buffer: no error). Buffer 5 s -> clip 6.67 s;
+  `seconds: 2` -> 3.73 s (cuts land on keyframes, so clips run a little long). Video + audio
+  tracks with `--audio`.
+- `set-paused` on a replay: error `"pausing is not supported when recording a replay"`.
+  `stop` on a replay: `ok` with no `data`, nothing is written.
+- Decisions: replay audio uses the devices directly, not the PipeWire routing (a buffer can't
+  pause, so there is no strip to mute with, and modules would stay loaded for hours). `record`
+  and `replay` refuse to run beside each other with an error; the Lua script's toggle stopped
+  whatever was running.
+
 ## Architecture
 
 - **No noshot daemon.** gsr itself is the long-running process. Every
@@ -298,7 +319,7 @@ clean, merged to `main` before the next one starts.
    4. **Region recording** (the rest of the old phase 2): the overlay's
       recording variant for regions (`--region`). *Done* (see "Facts found while
       building region recording").
-3. **Replay.** `replay` (toggle; `-r`, `-ro`, `-replay-storage`; target from
+3. **Replay.** *Done* (see "Facts found while building replay"). `replay` (toggle; `-r`, `-ro`, `-replay-storage`; target from
    `replay_target`, focused monitor by default),
    `replay-save` (`--seconds` via the socket), notifications with the saved
    clip.

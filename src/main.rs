@@ -35,7 +35,7 @@ struct Cli {
     #[arg(value_enum, default_value_t = Mode::Region)]
     mode: Mode,
 
-    /// Monitor for `screen` (default: the focused one) or `record`.
+    /// Monitor for `screen` (default: the focused one), `record` or `replay`.
     #[arg(long, short, conflicts_with_all = ["pick", "window", "focused", "region"])]
     output: Option<String>,
 
@@ -43,7 +43,7 @@ struct Cli {
     #[arg(long)]
     cursor: bool,
 
-    /// `record`: choose a screen or window in the desktop portal's picker (the default).
+    /// `record`, `replay`: choose a screen or window in the desktop portal's picker (the default for `record`).
     #[arg(long, conflicts_with_all = ["window", "focused"])]
     pick: bool,
 
@@ -51,7 +51,7 @@ struct Cli {
     #[arg(long, conflicts_with = "focused")]
     window: bool,
 
-    /// `record`: the focused monitor, no dialog.
+    /// `record`, `replay`: the focused monitor, no dialog (the default for `replay`).
     #[arg(long)]
     focused: bool,
 
@@ -70,33 +70,38 @@ struct Cli {
     )]
     region: Option<String>,
 
-    /// `record`: also record the desktop's sound.
+    /// `record`, `replay`: also record the desktop's sound.
     #[arg(long)]
     audio: bool,
 
-    /// `record`: also record the microphone (mixed with --audio into one track).
+    /// `record`, `replay`: also record the microphone (mixed with --audio into one track).
     #[arg(long)]
     mic: bool,
 
-    /// `record`: leave the pointer out.
+    /// `record`, `replay`: leave the pointer out.
     #[arg(long, conflicts_with = "cursor")]
     no_cursor: bool,
 
-    /// `record`: frames per second.
+    /// `record`, `replay`: frames per second.
     #[arg(long)]
     fps: Option<u32>,
 
-    /// `record`: medium, high, very_high or ultra.
+    /// `record`, `replay`: medium, high, very_high or ultra.
     #[arg(long)]
     quality: Option<String>,
 
-    /// `record`: h264, hevc, av1, ...
+    /// `record`, `replay`: h264, hevc, av1, ...
     #[arg(long)]
     codec: Option<String>,
 
     /// `record`: stop by itself after this many seconds (0 = never).
     #[arg(long, value_name = "SECS")]
     duration: Option<u32>,
+
+    /// `replay`: how many seconds the buffer keeps (the config's `replay_seconds`
+    /// otherwise). `replay-save`: save only the last SECS seconds of it.
+    #[arg(long, value_name = "SECS")]
+    seconds: Option<u32>,
 
     /// Write the PNG to stdout and do nothing else (no save, copy or notification).
     #[arg(long)]
@@ -176,6 +181,10 @@ enum Mode {
     RecordPause,
     /// Print the recording state as JSON, for a status bar.
     Status,
+    /// Keep the last seconds of the screen in memory (instant replay), or stop doing so.
+    Replay,
+    /// Save the instant-replay buffer to a clip.
+    ReplaySave,
 }
 
 impl Mode {
@@ -186,13 +195,57 @@ impl Mode {
             Mode::RecordStop => Some(record::Command::Stop),
             Mode::RecordPause => Some(record::Command::Pause),
             Mode::Status => Some(record::Command::Status),
+            Mode::Replay => Some(record::Command::Replay),
+            Mode::ReplaySave => Some(record::Command::ReplaySave),
             _ => None,
         }
     }
 }
 
+/// Flags that don't fit `replay` / `replay-save` (or `--seconds` outside them).
+fn misplaced_replay_flags(cli: &Cli) -> Option<String> {
+    let (mode, wrong): (&str, Vec<(&str, bool)>) = match cli.mode {
+        Mode::Replay => (
+            "replay",
+            vec![
+                ("--region", cli.region.is_some()),
+                ("--duration", cli.duration.is_some()),
+            ],
+        ),
+        Mode::ReplaySave => (
+            "replay-save",
+            vec![
+                ("--output", cli.output.is_some()),
+                ("--pick", cli.pick),
+                ("--window", cli.window),
+                ("--focused", cli.focused),
+                ("--region", cli.region.is_some()),
+                ("--audio", cli.audio),
+                ("--mic", cli.mic),
+                ("--cursor", cli.cursor),
+                ("--no-cursor", cli.no_cursor),
+                ("--fps", cli.fps.is_some()),
+                ("--quality", cli.quality.is_some()),
+                ("--codec", cli.codec.is_some()),
+                ("--duration", cli.duration.is_some()),
+            ],
+        ),
+        _ => {
+            return cli
+                .seconds
+                .is_some()
+                .then(|| "--seconds only works with replay and replay-save".to_string());
+        }
+    };
+    let names: Vec<&str> = wrong.iter().filter(|(_, set)| *set).map(|(n, _)| *n).collect();
+    (!names.is_empty()).then(|| format!("{} can't be used with {mode}", names.join(", ")))
+}
+
 /// Flags that belong to one family of modes only, named when misused.
 fn misplaced_flags(cli: &Cli) -> Option<String> {
+    if let Some(problem) = misplaced_replay_flags(cli) {
+        return Some(problem);
+    }
     let (shots, recs): (&[_], &[_]) = (
         &[
             ("--stdout", cli.stdout),
@@ -354,7 +407,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// `record`, `record-menu`, `record-stop`, `record-pause` and `status`: no screenshot settings, no overlay,
+/// `record`, `record-menu`, `record-stop`, `record-pause`, `replay`, `replay-save` and `status`: no screenshot settings, no overlay,
 /// and not the screenshot lock — a screenshot during a recording must work.
 fn record_main(command: record::Command, cli: &Cli, cfg: &Config) -> ExitCode {
     let region = match cli
@@ -385,6 +438,7 @@ fn record_main(command: record::Command, cli: &Cli, cfg: &Config) -> ExitCode {
         quality: cli.quality.clone(),
         codec: cli.codec.clone(),
         duration: cli.duration,
+        seconds: cli.seconds,
         dir: cli.dir.clone(),
         name_format: cli.name_format.clone(),
         notify: cli.notify,
@@ -498,7 +552,13 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
                 .unwrap_or(Rect::new(0, 0, 0, 0));
             compose(shots, area)
         }
-        Mode::Record | Mode::RecordMenu | Mode::RecordStop | Mode::RecordPause | Mode::Status => {
+        Mode::Record
+        | Mode::RecordMenu
+        | Mode::RecordStop
+        | Mode::RecordPause
+        | Mode::Status
+        | Mode::Replay
+        | Mode::ReplaySave => {
             unreachable!("dispatched in main")
         }
     }
@@ -668,5 +728,33 @@ mod tests {
         let problem = misplaced_flags(&parse(&["region", "--region"]).unwrap()).unwrap();
         assert!(problem.contains("--region"), "{problem}");
         assert!(misplaced_flags(&parse(&["record", "--region"]).unwrap()).is_none());
+    }
+
+    fn problem(args: &[&str]) -> Option<String> {
+        misplaced_flags(&parse(args).unwrap())
+    }
+
+    #[test]
+    fn seconds_is_for_replay_only() {
+        assert!(problem(&["replay", "--seconds", "20"]).is_none());
+        assert!(problem(&["replay-save", "--seconds", "5"]).is_none());
+        for mode in ["record", "region", "status", "record-stop"] {
+            let p = problem(&[mode, "--seconds", "5"]).unwrap();
+            assert!(p.contains("--seconds"), "{mode}: {p}");
+        }
+    }
+
+    #[test]
+    fn replay_takes_target_and_audio_flags_but_not_record_only_ones() {
+        assert!(problem(&["replay", "--output", "DP-1", "--audio", "--mic", "--fps", "30"]).is_none());
+        assert!(problem(&["replay", "--focused", "--no-cursor"]).is_none());
+        let p = problem(&["replay", "--duration", "5"]).unwrap();
+        assert!(p.contains("--duration") && p.contains("replay"), "{p}");
+        assert!(problem(&["replay", "--region"]).is_some());
+        // replay-save only saves: nothing about how to record
+        let p = problem(&["replay-save", "--audio", "--fps", "30"]).unwrap();
+        assert!(p.contains("--audio, --fps"), "{p}");
+        // screenshot-only flags are rejected as for any recording command
+        assert!(problem(&["replay", "--no-save"]).is_some());
     }
 }

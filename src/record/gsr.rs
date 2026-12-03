@@ -13,6 +13,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use super::{Engine, Spec, Start, State, Target, pid_alive};
+#[cfg(test)]
+use super::Replay;
 
 /// What gsr prints (even with `-v no`) when the portal's picker is dismissed.
 const CANCELLED: &str = "canceled by the user";
@@ -21,6 +23,12 @@ const CANCELLED: &str = "canceled by the user";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// The reply to `stop` comes once the file is finalised.
 const STOP_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// A replay buffer has no output file to wait for: it counts as running once
+/// gsr has had this long to fail (encoder, monitor, permissions) after its
+/// socket appeared.
+const REPLAY_SETTLE: Duration = Duration::from_millis(800);
+/// Saving a clip writes the file before the reply comes.
+const SAVE_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Requests that are answered as soon as they are accepted.
 const IPC_TIMEOUT: Duration = Duration::from_secs(5);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -131,6 +139,11 @@ pub fn args(spec: &Spec, socket: &Path) -> Vec<String> {
         // sources joined with | end up mixed into one track
         push(&["-a", &spec.audio.join("|"), "-ac", &spec.audio_codec]);
     }
+    if let Some(r) = &spec.replay {
+        // in replay mode -o is the directory the clips land in, which is why
+        // the container is spelled out with -c
+        push(&["-r", &r.seconds.to_string(), "-replay-storage", r.storage]);
+    }
     push(&[
         "-c",
         "mp4",
@@ -142,6 +155,18 @@ pub fn args(spec: &Spec, socket: &Path) -> Vec<String> {
         &spec.output.to_string_lossy(),
     ]);
     a
+}
+
+/// Whether a recorder that has just been started is up. A recording is when its
+/// socket exists *and* its output file has been created; a replay buffer has no
+/// file yet (its output is a directory), so it is when the socket has been there
+/// for `REPLAY_SETTLE` without gsr exiting.
+fn is_ready(replay: bool, socket: bool, output: bool, socket_age: Option<Duration>) -> bool {
+    if replay {
+        socket && socket_age.is_some_and(|a| a >= REPLAY_SETTLE)
+    } else {
+        socket && output
+    }
 }
 
 #[derive(Debug)]
@@ -274,6 +299,7 @@ impl Engine for Gsr {
         // alone would not do: gsr creates it before the portal's picker is
         // answered, so it says nothing about whether recording has begun.
         let began = Instant::now();
+        let mut socket_seen: Option<Instant> = None;
         loop {
             if let Some(status) = child.try_wait()? {
                 let tail = log_tail(&self.log, offset);
@@ -287,7 +313,15 @@ impl Engine for Gsr {
                 };
                 bail!("{tail} ({status})");
             }
-            if self.socket.exists() && spec.output.exists() {
+            if self.socket.exists() {
+                socket_seen.get_or_insert_with(Instant::now);
+            }
+            if is_ready(
+                spec.replay.is_some(),
+                self.socket.exists(),
+                spec.output.exists(),
+                socket_seen.map(|t| t.elapsed()),
+            ) {
                 return Ok(Start::Running { pid: child.id() });
             }
             if !matches!(spec.target, Target::Portal { .. }) && began.elapsed() > START_TIMEOUT {
@@ -336,6 +370,27 @@ impl Engine for Gsr {
         Ok(saved)
     }
 
+    fn save_replay(&self, state: &State, seconds: Option<u32>) -> Result<Option<PathBuf>> {
+        if self.socket.exists() {
+            let reply = request(
+                &self.socket,
+                1,
+                "save-replay",
+                seconds.map(|n| json!({ "seconds": n })),
+                SAVE_REPLY_TIMEOUT,
+            )?;
+            return Ok(reply.into_string()?.map(PathBuf::from));
+        }
+        // started by something else (the old Lua script): no socket. SIGUSR1
+        // saves the whole buffer; where the clip went is not told.
+        if seconds.is_some() {
+            bail!("this replay buffer was not started by noshot, so it can't save just part of it");
+        }
+        // SAFETY: SIGUSR1 is gsr's documented "save replay"; the pid was checked against /proc comm
+        unsafe { libc::kill(state.pid as i32, libc::SIGUSR1) };
+        Ok(None)
+    }
+
     fn set_paused(&self, state: &State, paused: bool) -> Result<()> {
         if self.socket.exists() {
             return request(
@@ -375,6 +430,7 @@ mod tests {
             audio: vec![],
             cursor: true,
             output: "/v/a.mp4".into(),
+            replay: None,
         }
     }
 
@@ -469,6 +525,90 @@ mod tests {
             l.contains("-w HDMI-A-1 -f 30 -q ultra -k av1 -cursor no -a x -ac opus"),
             "{l}"
         );
+    }
+
+    #[test]
+    fn replay_command_line() {
+        let mut s = spec(Target::Monitor("DP-2".into()));
+        s.output = "/v/clips".into();
+        s.audio = vec!["default_output".into()];
+        s.replay = Some(Replay {
+            seconds: 45,
+            storage: "ram",
+        });
+        assert_eq!(
+            line(&args(&s, Path::new("/run/s.sock"))),
+            "-w DP-2 -f 60 -q very_high -k h264 -cursor yes -a default_output -ac aac \
+             -r 45 -replay-storage ram -c mp4 -ipc /run/s.sock -v no -o /v/clips"
+        );
+        s.replay = Some(Replay {
+            seconds: 5,
+            storage: "disk",
+        });
+        assert!(line(&args(&s, Path::new("/x"))).contains("-r 5 -replay-storage disk -c mp4"));
+        // a recording has neither
+        let rec = spec(Target::Monitor("a".into()));
+        assert!(!line(&args(&rec, Path::new("/x"))).contains("-r "));
+    }
+
+    #[test]
+    fn readiness() {
+        let ms = Duration::from_millis;
+        // a recording: socket and file, no matter how long
+        assert!(is_ready(false, true, true, Some(ms(0))));
+        assert!(!is_ready(false, true, false, Some(ms(5000))));
+        assert!(!is_ready(false, false, true, None));
+        // a replay: the socket, for long enough (its output is a directory that exists from the start)
+        assert!(!is_ready(true, true, true, Some(ms(100))));
+        assert!(is_ready(true, true, true, Some(ms(900))));
+        assert!(!is_ready(true, false, true, None));
+    }
+
+    #[test]
+    fn save_replay_whole_buffer() {
+        let dir = tmp("save-all");
+        let (sock, h) = fake(&dir, |_| {
+            Some("{\"id\":1,\"result\":\"ok\",\"data\":\"/v/Replay_x.mp4\"}\n".into())
+        });
+        let gsr = Gsr::new("gsr", &sock, &dir.join("l.log"));
+        let saved = gsr.save_replay(&running(false), None).unwrap();
+        assert_eq!(saved, Some(PathBuf::from("/v/Replay_x.mp4")));
+        let req: Value = serde_json::from_str(&h.join().unwrap()).unwrap();
+        // no data at all: gsr saves everything it keeps
+        assert_eq!(req, json!({"id": 1, "name": "save-replay"}));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_replay_last_seconds_and_errors() {
+        let dir = tmp("save-n");
+        let (sock, h) = fake(&dir, |_| {
+            Some("{\"id\":1,\"result\":\"ok\",\"data\":\"/v/c.mp4\"}\n".into())
+        });
+        let gsr = Gsr::new("gsr", &sock, &dir.join("l.log"));
+        gsr.save_replay(&running(false), Some(7)).unwrap();
+        let req: Value = serde_json::from_str(&h.join().unwrap()).unwrap();
+        assert_eq!(
+            req,
+            json!({"id": 1, "name": "save-replay", "data": {"seconds": 7}})
+        );
+
+        let _ = std::fs::remove_file(&sock);
+        let (sock, h) = fake(&dir, |_| {
+            Some("{\"id\":1,\"result\":\"error\",\"data\":\"not a replay\"}\n".into())
+        });
+        let gsr = Gsr::new("gsr", &sock, &dir.join("l.log"));
+        let e = gsr
+            .save_replay(&running(false), None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("not a replay"), "{e}");
+        h.join().unwrap();
+
+        // no socket and a length: refuse (SIGUSR1 saves everything); never signals here
+        let gsr = Gsr::new("gsr", &dir.join("none.sock"), &dir.join("l.log"));
+        assert!(gsr.save_replay(&running(false), Some(3)).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

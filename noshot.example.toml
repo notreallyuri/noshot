@@ -72,7 +72,7 @@ mic_device = "default_input"
 # "focused": the focused monitor, no dialog
 target = "pick"
 portal_restore = false    # true: the picker remembers its last choice and is skipped
-replay_seconds = 30       # instant replay (not built yet): how much is kept
+replay_seconds = 30       # instant replay (`replay`): seconds kept (--seconds)
 replay_storage = "ram"    # ram or disk
 replay_target = "focused" # "focused", "pick" or a monitor name
 binary = "gpu-screen-recorder"

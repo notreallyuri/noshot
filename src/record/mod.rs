@@ -54,7 +54,17 @@ pub struct Spec {
     /// Audio sources, mixed into one track. Empty means no audio.
     pub audio: Vec<String>,
     pub cursor: bool,
+    /// For a replay buffer `output` is the directory clips land in.
     pub output: PathBuf,
+    pub replay: Option<Replay>,
+}
+
+/// The replay buffer's own settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Replay {
+    pub seconds: u32,
+    /// gsr's `-replay-storage`: `ram` or `disk`.
+    pub storage: &'static str,
 }
 
 pub enum Start {
@@ -65,7 +75,7 @@ pub enum Start {
     Cancelled,
 }
 
-/// A recording backend. Replay (`save_replay`) joins this in a later phase.
+/// A recording backend.
 pub trait Engine {
     /// Fail early, with a useful message, if `target` can't be recorded.
     fn check_target(&self, target: &Target) -> Result<()>;
@@ -73,6 +83,9 @@ pub trait Engine {
     fn start(&self, spec: &Spec) -> Result<Start>;
     /// Stop, wait for the file to be finished and return its path if the engine says.
     fn stop(&self, state: &State) -> Result<Option<PathBuf>>;
+    /// Save the replay buffer (its last `seconds`, or all of it) and return the
+    /// clip's path if the engine says.
+    fn save_replay(&self, state: &State, seconds: Option<u32>) -> Result<Option<PathBuf>>;
     /// Pause or resume. `state.paused` is what the recorder is believed to be
     /// doing now (only needed by engines that can merely toggle).
     fn set_paused(&self, state: &State, paused: bool) -> Result<()>;
@@ -88,6 +101,10 @@ pub enum Command {
     /// Pause, or resume if paused.
     Pause,
     Status,
+    /// `replay`: arm the instant-replay buffer, or stop it if it runs.
+    Replay,
+    /// `replay-save`: write the buffer to a file.
+    ReplaySave,
 }
 
 /// The command line, as far as recording cares.
@@ -108,6 +125,8 @@ pub struct Args {
     pub codec: Option<String>,
     /// `--duration`: auto-stop after this many seconds (0 = never).
     pub duration: Option<u32>,
+    /// `--seconds`: the replay buffer's length (`replay`), or how much of it to save (`replay-save`).
+    pub seconds: Option<u32>,
     pub dir: Option<PathBuf>,
     pub name_format: Option<String>,
     pub notify: bool,
@@ -175,8 +194,9 @@ pub struct State {
     pub pid: u32,
     pub comm: String,
     pub backend: String,
-    /// `record` (or `replay`, later).
+    /// `record` or `replay`.
     pub mode: String,
+    /// The recording's file; for a replay buffer, the directory of its clips.
     pub file: String,
     /// Epoch seconds.
     pub start: u64,
@@ -426,11 +446,31 @@ pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
 
     let _lock = lock(&paths)?;
     match (command, read_live_or_adopt(&paths)) {
+        (Command::ReplaySave, Some(state)) => {
+            replay_save(&engine, &state, args.seconds, &notices).map(|()| true)
+        }
+        (Command::ReplaySave, None) => {
+            eprintln!("noshot: the replay buffer is not running (start it with `noshot replay`)");
+            if notices.info {
+                output::notify("Replay", "The replay buffer is not running", None);
+            }
+            Ok(false)
+        }
+        // replay and record share the one recorder: say so rather than stop the other kind
+        (Command::Toggle, Some(state)) if state.mode == "replay" => bail!(
+            "the replay buffer is running; stop it with `noshot replay` first, a recording can't run beside it"
+        ),
+        (Command::Replay, Some(state)) if state.mode != "replay" => {
+            bail!("a recording is in progress; stop it first, the replay buffer can't run beside it")
+        }
         (Command::Pause, Some(state)) => pause(&paths, &engine, &state, &notices).map(|()| true),
         (Command::Menu, Some(state)) => {
             live_strip(&paths, &engine, &state, cfg, &notices).map(|()| true)
         }
         (_, Some(state)) => stop(&paths, &engine, &state, &notices).map(|()| true),
+        (Command::Replay, None) => {
+            start_replay(&paths, &engine, args, cfg, &notices, hyprland::focused_monitor)
+        }
         (Command::Stop | Command::Pause, None) => {
             eprintln!("noshot: nothing is being recorded");
             if notices.info {
@@ -452,6 +492,41 @@ pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
             start(&paths, &engine, args, rec, &menu, &pick, &notices)
         }
     }
+}
+
+/// What the replay buffer captures: `--output`, `--focused` or `--pick` for one
+/// run, else `[record] replay_target`.
+fn replay_target(
+    args: &Args,
+    rec: &Record,
+    focused: impl FnOnce() -> Result<String>,
+) -> Result<Target> {
+    let portal = Target::Portal {
+        restore: rec.portal_restore,
+    };
+    Ok(if let Some(name) = &args.output {
+        Target::Monitor(name.clone())
+    } else if args.focused {
+        Target::Monitor(focused()?)
+    } else if args.pick {
+        portal
+    } else {
+        match rec.replay_target.trim() {
+            "focused" => Target::Monitor(focused()?),
+            "pick" => portal,
+            name => Target::Monitor(name.to_string()),
+        }
+    })
+}
+
+/// The buffer length: `--seconds`, else `[record] replay_seconds`.
+fn replay_seconds(args: &Args, rec: &Record) -> Result<u32> {
+    let secs = args.seconds.unwrap_or(rec.replay_seconds);
+    anyhow::ensure!(
+        (2..=86400).contains(&secs),
+        "--seconds for the replay buffer must be between 2 and 86400, not {secs}"
+    );
+    Ok(secs)
 }
 
 fn pick_target(
@@ -542,6 +617,7 @@ fn build_spec(args: &Args, rec: &Record, target: Target, output: PathBuf) -> Res
         audio,
         cursor: args.cursor || (rec.cursor && !args.no_cursor),
         output,
+        replay: None,
     })
 }
 
@@ -626,6 +702,125 @@ fn start(
             Ok(true)
         }
     }
+}
+
+/// What the notification calls a target.
+fn target_label(target: &Target) -> String {
+    match target {
+        Target::Monitor(name) => name.clone(),
+        Target::Portal { .. } => "the screen you picked".into(),
+        Target::Region(_) => "a region".into(),
+    }
+}
+
+/// `replay`, nothing running: arm the buffer. The audio is the devices
+/// directly (`--audio`, `--mic`, or the config's defaults), not noshot's
+/// PipeWire routing: nothing can switch it live on a buffer that runs for
+/// hours (it can't pause, so there is no strip), and a routing left loaded
+/// that long would be one more thing to leak.
+fn start_replay(
+    paths: &Paths,
+    engine: &dyn Engine,
+    args: &Args,
+    cfg: &Config,
+    notices: &Notices,
+    focused: impl FnOnce() -> Result<String>,
+) -> Result<bool> {
+    let rec = &cfg.record;
+    let seconds = replay_seconds(args, rec)?;
+    let target = replay_target(args, rec, focused)?;
+    engine.check_target(&target)?;
+    let dir = args.dir.clone().unwrap_or_else(|| config::expand(&rec.dir));
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let label = target_label(&target);
+    let mut spec = build_spec(args, rec, target, dir.clone())?;
+    spec.replay = Some(Replay {
+        seconds,
+        storage: rec.replay_storage.as_str(),
+    });
+
+    // as for a recording: a Ctrl+C must not kill us between spawn and state file
+    let signals = SignalGuard::new();
+    match engine.start(&spec)? {
+        Start::Cancelled => Ok(false),
+        Start::Running { pid } => {
+            let state = State {
+                pid,
+                comm: "gpu-screen-recorder".into(),
+                backend: "gpu".into(),
+                mode: "replay".into(),
+                file: dir.to_string_lossy().into_owned(),
+                start: now(),
+                paused: false,
+            };
+            write_state(paths, &state)?;
+            drop(signals);
+            if notices.info {
+                output::notify(
+                    "Replay buffer armed",
+                    &format!("Keeping the last {} of {label}", human_secs(seconds)),
+                    None,
+                );
+            }
+            Ok(true)
+        }
+    }
+}
+
+/// `90` as "1m 30s", `30` as "30s".
+fn human_secs(secs: u32) -> String {
+    match (secs / 3600, secs / 60 % 60, secs % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, 0) => format!("{m}m"),
+        (0, m, s) => format!("{m}m {s}s"),
+        (h, 0, 0) => format!("{h}h"),
+        (h, m, 0) => format!("{h}h {m}m"),
+        (h, m, s) => format!("{h}h {m}m {s}s"),
+    }
+}
+
+/// `replay-save`: write the buffer (or its last `seconds`) to a clip.
+fn replay_save(
+    engine: &dyn Engine,
+    state: &State,
+    seconds: Option<u32>,
+    notices: &Notices,
+) -> Result<()> {
+    if state.mode != "replay" {
+        bail!("a recording is running, not the replay buffer; start it with `noshot replay`");
+    }
+    if let Some(n) = seconds {
+        anyhow::ensure!(
+            (1..=86400).contains(&n),
+            "--seconds must be between 1 and 86400, not {n}"
+        );
+    }
+    let saved = engine.save_replay(state, seconds)?;
+    let summary = match seconds {
+        Some(n) => format!("Replay saved · last {}", human_secs(n)),
+        None => "Replay saved".to_string(),
+    };
+    match saved {
+        Some(file) => {
+            if std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0) == 0 {
+                bail!("the recorder reported {} but it is empty or missing", file.display());
+            }
+            if notices.saved {
+                output::notify_saved(&summary, &file);
+            }
+        }
+        // a buffer started by the old Lua script: signalled, no path told
+        None => {
+            if notices.info {
+                output::notify(
+                    &summary,
+                    &format!("Clip written to {}", output::shorten(Path::new(&state.file))),
+                    None,
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Route the audio through noshot's PipeWire sources (`audio.rs`) and point
@@ -781,7 +976,7 @@ fn set_pause(
     notify: bool,
 ) -> Result<()> {
     if state.mode != "record" {
-        bail!("only a recording can be paused, not the replay buffer");
+        bail!("the replay buffer can't be paused; only a recording can");
     }
     engine.set_paused(state, paused)?;
     write_state(
@@ -838,7 +1033,7 @@ fn live_strip(
     notices: &Notices,
 ) -> Result<()> {
     if state.mode != "record" {
-        bail!("only a recording has a strip, not the replay buffer");
+        bail!("the replay buffer has no strip (it can't pause or change audio); use `noshot replay-save`");
     }
     let was_paused = state.paused;
     if !was_paused {
@@ -940,6 +1135,13 @@ fn stop(paths: &Paths, engine: &dyn Engine, state: &State, notices: &Notices) ->
         audio::teardown(clock.audio.as_ref());
     }
     let saved = result?;
+    if state.mode == "replay" {
+        // the buffer's clips were saved when asked; stopping keeps nothing
+        if notices.info {
+            output::notify("Replay buffer stopped", "", None);
+        }
+        return Ok(());
+    }
     let file = saved.unwrap_or_else(|| PathBuf::from(&state.file));
     if std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0) == 0 {
         bail!("the recorder produced no file; see {}", paths.log.display());
@@ -1368,10 +1570,200 @@ mod tests {
         fn stop(&self, _: &State) -> Result<Option<PathBuf>> {
             Ok(None)
         }
+        fn save_replay(&self, _: &State, _: Option<u32>) -> Result<Option<PathBuf>> {
+            Ok(None)
+        }
         fn set_paused(&self, _: &State, paused: bool) -> Result<()> {
             self.0.borrow_mut().push(paused);
             if self.1 { bail!("refused") } else { Ok(()) }
         }
+    }
+
+    /// An engine that records the specs it is started with and "starts" as this very process.
+    struct Spy(std::cell::RefCell<Vec<Spec>>, std::cell::RefCell<Vec<Option<u32>>>);
+
+    impl Engine for Spy {
+        fn check_target(&self, _: &Target) -> Result<()> {
+            Ok(())
+        }
+        fn start(&self, spec: &Spec) -> Result<Start> {
+            self.0.borrow_mut().push(spec.clone());
+            Ok(Start::Running {
+                pid: std::process::id(),
+            })
+        }
+        fn stop(&self, _: &State) -> Result<Option<PathBuf>> {
+            Ok(None)
+        }
+        fn save_replay(&self, _: &State, seconds: Option<u32>) -> Result<Option<PathBuf>> {
+            self.1.borrow_mut().push(seconds);
+            Ok(None)
+        }
+        fn set_paused(&self, _: &State, _: bool) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    const QUIET: Notices = Notices {
+        saved: false,
+        info: false,
+    };
+
+    fn replay_state() -> State {
+        State {
+            mode: "replay".into(),
+            file: "/v".into(),
+            ..state()
+        }
+    }
+
+    #[test]
+    fn replay_target_choice() {
+        let rec = Record::default();
+        let focused = || Ok("DP-2".to_string());
+        let t = |args: &Args, rec: &Record| replay_target(args, rec, focused).unwrap();
+        // the default is the focused monitor, never the picker
+        assert_eq!(t(&Args::default(), &rec), Target::Monitor("DP-2".into()));
+        let named = Record {
+            replay_target: "HDMI-A-1".into(),
+            ..Record::default()
+        };
+        assert_eq!(t(&Args::default(), &named), Target::Monitor("HDMI-A-1".into()));
+        let pick = Record {
+            replay_target: "pick".into(),
+            portal_restore: true,
+            ..Record::default()
+        };
+        assert_eq!(
+            t(&Args::default(), &pick),
+            Target::Portal { restore: true }
+        );
+        // flags win for one run
+        let out = Args {
+            output: Some("DP-1".into()),
+            ..Args::default()
+        };
+        assert_eq!(t(&out, &pick), Target::Monitor("DP-1".into()));
+        let f = Args {
+            focused: true,
+            ..Args::default()
+        };
+        assert_eq!(t(&f, &named), Target::Monitor("DP-2".into()));
+        let p = Args {
+            pick: true,
+            ..Args::default()
+        };
+        assert_eq!(t(&p, &rec), Target::Portal { restore: false });
+    }
+
+    #[test]
+    fn replay_length_is_validated() {
+        let rec = Record::default();
+        let secs = |n: Option<u32>| {
+            replay_seconds(
+                &Args {
+                    seconds: n,
+                    ..Args::default()
+                },
+                &rec,
+            )
+        };
+        assert_eq!(secs(None).unwrap(), 30);
+        assert_eq!(secs(Some(120)).unwrap(), 120);
+        assert!(secs(Some(1)).is_err());
+        assert!(secs(Some(0)).is_err());
+        assert!(secs(Some(86401)).is_err());
+    }
+
+    #[test]
+    fn human_seconds() {
+        assert_eq!(human_secs(30), "30s");
+        assert_eq!(human_secs(60), "1m");
+        assert_eq!(human_secs(90), "1m 30s");
+        assert_eq!(human_secs(3600), "1h");
+        assert_eq!(human_secs(3660), "1h 1m");
+        assert_eq!(human_secs(3661), "1h 1m 1s");
+    }
+
+    #[test]
+    fn start_replay_writes_a_replay_state_and_no_clock() {
+        let dir = tmp("replay-start");
+        let paths = Paths::in_dir(&dir);
+        let clips = dir.join("clips");
+        let mut cfg = Config::default();
+        cfg.record.replay_storage = config::ReplayStorage::Disk;
+        cfg.record.audio = true;
+        let spy = Spy(Default::default(), Default::default());
+        let args = Args {
+            seconds: Some(12),
+            dir: Some(clips.clone()),
+            ..Args::default()
+        };
+        let ok = start_replay(&paths, &spy, &args, &cfg, &QUIET, || Ok("DP-2".into())).unwrap();
+        assert!(ok);
+        let specs = spy.0.borrow();
+        let spec = &specs[0];
+        assert_eq!(spec.target, Target::Monitor("DP-2".into()));
+        assert_eq!(spec.output, clips);
+        assert_eq!(
+            spec.replay,
+            Some(Replay {
+                seconds: 12,
+                storage: "disk"
+            })
+        );
+        // devices directly, not noshot's routed source
+        assert_eq!(spec.audio, vec!["default_output"]);
+        assert!(clips.is_dir());
+        let s = State::parse(&std::fs::read_to_string(&paths.state).unwrap()).unwrap();
+        assert_eq!((s.mode.as_str(), s.file.as_str()), ("replay", clips.to_str().unwrap()));
+        assert_eq!((s.backend.as_str(), s.paused), ("gpu", false));
+        assert!(!paths.clock.exists());
+        // a replay is not something a recording timer may stop
+        assert!(!same_recording(Some(&s), s.pid, s.start));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn start_replay_rejects_a_bad_length_before_starting_anything() {
+        let dir = tmp("replay-bad");
+        let paths = Paths::in_dir(&dir);
+        let spy = Spy(Default::default(), Default::default());
+        let args = Args {
+            seconds: Some(1),
+            dir: Some(dir.join("c")),
+            ..Args::default()
+        };
+        assert!(start_replay(&paths, &spy, &args, &Config::default(), &QUIET, || Ok("x".into())).is_err());
+        assert!(spy.0.borrow().is_empty() && !paths.state.exists() && !dir.join("c").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn replay_save_passes_the_length_and_checks_the_mode() {
+        let spy = Spy(Default::default(), Default::default());
+        replay_save(&spy, &replay_state(), None, &QUIET).unwrap();
+        replay_save(&spy, &replay_state(), Some(7), &QUIET).unwrap();
+        assert_eq!(*spy.1.borrow(), vec![None, Some(7)]);
+        // a recording is not a replay buffer
+        let e = replay_save(&spy, &state(), None, &QUIET).unwrap_err().to_string();
+        assert!(e.contains("not the replay buffer"), "{e}");
+        // bad lengths never reach the engine
+        for n in [0, 86401] {
+            assert!(replay_save(&spy, &replay_state(), Some(n), &QUIET).is_err());
+        }
+        assert_eq!(spy.1.borrow().len(), 2);
+    }
+
+    #[test]
+    fn replay_status_json() {
+        let j: serde_json::Value =
+            serde_json::from_str(&status_json(Some(&replay_state()), 1000 + 61)).unwrap();
+        assert_eq!(j["recording"], true);
+        assert_eq!(j["mode"], "replay");
+        assert_eq!(j["text"], "REPLAY");
+        assert_eq!(j["file"], "/v");
+        assert_eq!(j["paused"], false);
     }
 
     #[test]
