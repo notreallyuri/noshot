@@ -57,7 +57,7 @@ records and forwards its screenshot modes here.
     tested. Runs after the overlay closes, like save/search; the text goes to
     the clipboard via `output::copy_text`. Models are downloaded on first use
     (see Library notes).
-  - `record/` — screen recording (`record`, `record-stop`, `record-pause`, `status`), engine
+  - `record/` — screen recording (`record`, `record-menu`, `record-stop`, `record-pause`, `status`), engine
     gpu-screen-recorder (gsr). `mod.rs`: commands, `Spec` (noshot's job
     description), `Engine` trait, state file, status JSON; `gsr.rs`: command
     line, detached spawn, IPC client (`-ipc` socket). No daemon: gsr is the
@@ -83,9 +83,23 @@ records and forwards its screenshot modes here.
     works directly (checked), no resume needed.
     **Clock file** `$XDG_RUNTIME_DIR/noshot-record.json` (`clock.rs`, noshot-only, atomic
     writes; the state file gets no new keys): `{"paused_total", "paused_since"|null,
-    "stop_after"|null}`, seconds as floats, epoch for `paused_since`. `Clock::active_secs`
-    is the recorded time; a missing file means nothing paused, no auto-stop. Removed with
-    the state file (stop, stale cleanup). The saved notification shows recorded time.
+    "stop_after"|null, "audio"|null}`, seconds as floats, epoch for `paused_since`.
+    `Clock::active_secs` is the recorded time; a missing file means nothing paused, no
+    auto-stop. Removed with the state file (stop, stale cleanup). The saved notification shows
+    recorded time. `audio` = `{live, sink_module, mic_module, desktop_module, mic, desktop}`:
+    the PipeWire routing below and what is audible now.
+    **Audio routing** (`audio.rs`, always): gsr can't change sources mid-recording, so every
+    start runs `pactl load-module module-null-sink sink_name=noshot_rec` plus two
+    `module-loopback`s into it (mic = default source, desktop = default sink's monitor;
+    `latency_msec=30`, `*_dont_move`), and gsr records `device:noshot_rec.monitor` (one track,
+    silent if both are muted). Mute = `set-sink-input-mute` on the loopback's sink-input, found
+    by `Owner Module` in `pactl list sink-inputs` (the short list has no owner); `set_mute`
+    reads the state back because a just-created stream forgets an early mute. The null sink
+    is never the default sink (checked). Modules are unloaded after gsr exited (stop, stale
+    cleanup, failed/cancelled start) and leftovers by name first on every start. No pactl or an
+    unroutable name (`app:`) -> gsr gets the devices directly, `audio.live=false`, strip toggles
+    dead, one notice. Parsing and command lines are pure and unit-tested; real pactl only in
+    the ignored `routing_real` test.
     `[record]` config; record-only flags are rejected with screenshot modes
     and vice versa (`main::misplaced_flags`).
   - `record/` — screen recording through gpu-screen-recorder (`docs/recording.md`).
@@ -102,7 +116,18 @@ records and forwards its screenshot modes here.
     closes it. Keys: Enter record (or activate the focused control), Esc closes a list /
     cancels, A/M/C toggle audio/mic/cursor, D/F/Q step duration/fps/quality (letters ignore
     Ctrl/Alt/Super), Tab/Shift+Tab/arrows move the focus ring (shown after the first), Space activates.
-    The planned `record-menu` live strip is described in `docs/recording.md` (not built yet).
+    `noshot record-menu`: no recording -> exactly `record` (Hub, then start); recording -> the
+    **live strip** (`strip.rs` pure logic like `menu.rs`, `strip_wl.rs` painting + entry; the
+    surface/`App` is `menu_wl.rs`'s, generalised over `Panel::{Hub, Strip}`; `Ink` shares text
+    and key-cap painting). Opening pauses (`set_paused`, unless already paused); Enter/Resume
+    resumes, Esc/close restores the earlier state, P stays paused, S/Stop & save stops (normal
+    stop path), M/A toggle mic/desktop at once (mute via `audio::set_mute` in the `after`
+    hook of `menu_wl::show`, written to the clock file; a refused mute is un-shown), D opens
+    the auto-stop list (Off / +30s / +1m / +5m added to the remaining time, or from now if Off;
+    D steps within it). The new `stop_after` is written when the strip closes and a
+    `__record-timer` is spawned if none runs (`timer_running` scans `/proc`). Toggles are dim
+    and dead when `audio.live` is false. The panel is vertically centred in a surface that has
+    room below for the list and a hover/focus hint pill; no footer.
     Choices go onto a copy of `[record]`; cancel exits 1 quietly. The menu is closed and
     the connection dropped before gsr starts. `--duration` / `[record] duration` auto-stop
     through the `__record-timer` helper, counted in *recorded* time (see Clock file).
@@ -181,7 +206,8 @@ records and forwards its screenshot modes here.
   cargo test menu_preview -- --ignored
   ```
   writes `/tmp/claude-1000/hub-{default,tooltip,list,focus,record-hover,close-hover}-{1,2}x.png`
-  (`NOSHOT_MENU_PREVIEW_DIR` changes the folder). `NOSHOT_PREVIEW_STYLE=file.toml` previews another `[style]`.
+  (`NOSHOT_MENU_PREVIEW_DIR` changes the folder). `cargo test strip_preview -- --ignored` does
+  the same for the live strip: `strip-{default,hover,hover-resume,list,focus,off,direct}-{1,2}x.png`. `NOSHOT_PREVIEW_STYLE=file.toml` previews another `[style]`.
 - Killing test helpers: `pgrep -f`/`pkill -f` also match the shell command
   that contains the pattern and kill it. Use a pattern that can't match
   itself, e.g. `pgrep -f '[_]_notify-saved'`.
@@ -212,10 +238,11 @@ Recording (gpu-screen-recorder, plan in `docs/recording.md`): phase 1 done
 (`record` toggle with the portal picker by default, `--pick` / `--window` /
 `--focused` / `--output`, `--audio`, `--mic`, `--no-cursor`, `--fps`,
 `--quality`, `--codec`, `record-stop`, `status`, `[record]` config; the Lua
-script still does replay). Pause (`record-pause`) is done too.
+script still does replay). Pause (`record-pause`), PipeWire audio routing, the live strip and
+`record-menu` are done too (the keybind for `record-menu` is still to be added).
 
 Next, in order:
-1. Recording phase 2 (region overlay variant; pause is done), then phase 3
+1. Recording: region overlay variant (`--region`), then phase 3
    (replay), phase 4 (switch over); see `docs/recording.md`.
 
 Known gaps: rotated monitors only warn.

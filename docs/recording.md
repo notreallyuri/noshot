@@ -150,6 +150,35 @@ everything the Lua script does today, so the Lua script can be dropped.
   widget reads. `__record-timer` polls it, so rewriting `stop_after` changes
   or cancels auto-stop.
 
+### Facts found while building the strip and the audio routing
+
+- **Mechanism:** `pactl load-module module-null-sink sink_name=noshot_rec
+  sink_properties=device.description='noshot recording'`, then two
+  `module-loopback source=<src> sink=noshot_rec latency_msec=30
+  source_dont_move=true sink_dont_move=true`; gsr records
+  `-a device:noshot_rec.monitor`. pipewire-pulse's `module-null-sink` does
+  not become the default sink or source (checked before and after), so the
+  user's defaults stay. A loopback's output goes only to `noshot_rec`: the
+  mic is never audible on the speakers, and the desktop loopback only taps the
+  default sink's monitor (nothing is played twice). Chosen over a single
+  `pw-loopback` process: pactl modules are owned by the server, have ids to
+  unload, and nothing to supervise if noshot dies.
+- **Latency:** 30 ms (`latency_msec`); no crackle seen. gsr's own audio
+  buffering dominates what is heard.
+- **Module ids** appear in `pactl list short modules` (`536870916`...), loopback
+  sink-inputs in `pactl list sink-inputs` with `Owner Module: <id>` (the short
+  list shows no owner, `client` is `-`). The mic and desktop loopbacks differ
+  only by that owner.
+- **A mute set right after load is lost** (the stream resets while it starts):
+  setting it once left `Mute: no`. `audio::set_mute` repeats the command until
+  the state read back holds twice. Later toggles are instant.
+- A recording with both sources muted still has an AAC track (ffprobe: video +
+  audio, 4.07 s for a 4 s auto-stop). Without pactl the recorder gets
+  `default_output|default_input` directly, as before, and the strip toggles
+  are dead.
+- The strip paints with the same fonts as the Hub, and "semibold" is the one
+  font drawn twice a fraction of a pixel apart (only one weight is loaded).
+
 ## Architecture
 
 - **No noshot daemon.** gsr itself is the long-running process. Every
@@ -209,11 +238,14 @@ everything the Lua script does today, so the Lua script can be dropped.
   "outside" (closes the list). That is simpler and more robust than growing
   the surface while a list is open (no resize round trip, no flicker).
   `[style] record` is the record red.
-- **Live strip and `record-menu`** (later step): a second small layer surface
-  (same module family) driven by the running recording's state file; it
-  pauses via `set-paused` on open and resumes on close; the timer helper is
-  replaced when the auto-stop chip changes. Mic / desktop toggles set the
-  mute of noshot's PipeWire sources (see the audio decision).
+- **Live strip and `record-menu`** (built): the Hub's layer surface code
+  (`menu_wl.rs`) shows either panel; `strip.rs` is the pure logic,
+  `strip_wl.rs` the painting. Driven by the running recording's state and
+  clock files; it pauses via `set-paused` on open and acts on close (resume,
+  restore, stay paused, stop). The auto-stop chip rewrites `stop_after` and
+  spawns a `__record-timer` only if none is running (found in `/proc`;
+  duplicates are harmless anyway). Mic / desktop toggles set the mute of
+  noshot's PipeWire sources immediately (see the audio decision).
 - **Missing gsr:** a clear error notification ("Recording needs
   gpu-screen-recorder"), nothing else breaks.
 - **Config:** a `[record]` section in `noshot.toml`: `dir`
@@ -243,7 +275,7 @@ clean, merged to `main` before the next one starts.
       forward from the old phase 2 because the live strip needs it. *Done*
       (recorded-time clock in `noshot-record.json`; auto-stop counts
       recorded time).
-   3. **Live strip + `record-menu` + PipeWire audio routing.**
+   3. **Live strip + `record-menu` + PipeWire audio routing.** *Done.*
    4. **Region recording** (the rest of the old phase 2): the overlay's
       recording variant for regions (`--region`).
 3. **Replay.** `replay` (toggle; `-r`, `-ro`, `-replay-storage`; target from
