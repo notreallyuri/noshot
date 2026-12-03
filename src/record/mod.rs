@@ -30,7 +30,9 @@ use crate::{hyprland, output};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     /// The desktop portal's picker (a screen or a window).
-    Portal { restore: bool },
+    Portal {
+        restore: bool,
+    },
     Monitor(String),
 }
 
@@ -49,7 +51,9 @@ pub struct Spec {
 }
 
 pub enum Start {
-    Running { pid: u32 },
+    Running {
+        pid: u32,
+    },
     /// The portal's picker was dismissed: not an error.
     Cancelled,
 }
@@ -144,7 +148,11 @@ impl Paths {
     }
 
     pub fn runtime() -> Self {
-        Self::in_dir(&std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir))
+        Self::in_dir(
+            &std::env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir),
+        )
     }
 }
 
@@ -174,7 +182,11 @@ impl State {
     }
 
     pub fn parse(text: &str) -> Option<State> {
-        let get = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(str::to_string);
+        let get = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+                .map(str::to_string)
+        };
         Some(State {
             pid: get("pid")?.parse().ok()?,
             comm: get("comm")?,
@@ -203,7 +215,9 @@ pub fn write_state(paths: &Paths, state: &State) -> Result<()> {
 /// something else must not count (or get signalled). `comm` is cut to 15
 /// characters by the kernel, hence the prefix comparison.
 pub fn pid_alive(pid: u32, comm: &str) -> bool {
-    let Ok(actual) = std::fs::read_to_string(format!("/proc/{pid}/comm")) else { return false };
+    let Ok(actual) = std::fs::read_to_string(format!("/proc/{pid}/comm")) else {
+        return false;
+    };
     let actual = actual.trim();
     !actual.is_empty() && comm.chars().take(15).collect::<String>() == actual
 }
@@ -235,7 +249,10 @@ pub fn read_live(paths: &Paths) -> Option<State> {
 pub fn read_live_or_adopt(paths: &Paths) -> Option<State> {
     let state = adopt::choose(read_live(paths), || adopt::find_orphan(paths))?;
     if !paths.state.exists() {
-        eprintln!("noshot: adopting the untracked recorder (pid {})", state.pid);
+        eprintln!(
+            "noshot: adopting the untracked recorder (pid {})",
+            state.pid
+        );
         let _ = write_state(paths, &state);
     }
     Some(state)
@@ -245,7 +262,11 @@ pub fn read_live_or_adopt(paths: &Paths) -> Option<State> {
 /// command that is starting a recorder has not written its state yet.
 fn status_state(paths: &Paths) -> Option<State> {
     let lock = File::create(&paths.lock).ok()?;
-    if lock.try_lock().is_ok() { read_live_or_adopt(paths) } else { read_live(paths) }
+    if lock.try_lock().is_ok() {
+        read_live_or_adopt(paths)
+    } else {
+        read_live(paths)
+    }
 }
 
 /// Catches SIGINT, SIGTERM and SIGHUP while a recorder is starting, so a
@@ -312,7 +333,14 @@ pub fn status_json(state: Option<&State>, now: u64) -> String {
                 (_, true) => format!("PAUSED {elapsed}"),
                 _ => format!("REC {elapsed}"),
             };
-            Status { recording: true, mode: s.mode.clone(), paused: s.paused, elapsed, file: s.file.clone(), text }
+            Status {
+                recording: true,
+                mode: s.mode.clone(),
+                paused: s.paused,
+                elapsed,
+                file: s.file.clone(),
+                text,
+            }
         }
     };
     serde_json::to_string(&status).expect("plain struct")
@@ -320,11 +348,17 @@ pub fn status_json(state: Option<&State>, now: u64) -> String {
 
 /// Epoch seconds with the fraction.
 fn now_f64() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------- commands
@@ -336,7 +370,9 @@ fn lock(paths: &Paths) -> Result<File> {
     for _ in 0..20 {
         match file.try_lock() {
             Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(100))
+            }
             Err(std::fs::TryLockError::Error(e)) => return Err(e).context("locking"),
         }
     }
@@ -347,7 +383,8 @@ fn which(binary: &str) -> bool {
     if binary.contains('/') {
         return Path::new(binary).exists();
     }
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(binary).is_file()))
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(binary).is_file()))
 }
 
 /// Which notifications to show.
@@ -366,15 +403,23 @@ pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
     }
     let rec = &cfg.record;
     if !which(&rec.binary) {
-        bail!("Recording needs gpu-screen-recorder ({:?} was not found in PATH)", rec.binary);
+        bail!(
+            "Recording needs gpu-screen-recorder ({:?} was not found in PATH)",
+            rec.binary
+        );
     }
     let engine = gsr::Gsr::new(&rec.binary, &paths.socket, &paths.log);
-    let notices = Notices { saved: !args.no_notify && (args.notify || cfg.notify.on_save), info: !args.no_notify };
+    let notices = Notices {
+        saved: !args.no_notify && (args.notify || cfg.notify.on_save),
+        info: !args.no_notify,
+    };
 
     let _lock = lock(&paths)?;
     match (command, read_live_or_adopt(&paths)) {
         (Command::Pause, Some(state)) => pause(&paths, &engine, &state, &notices).map(|()| true),
-        (Command::Menu, Some(state)) => live_strip(&paths, &engine, &state, cfg, &notices).map(|()| true),
+        (Command::Menu, Some(state)) => {
+            live_strip(&paths, &engine, &state, cfg, &notices).map(|()| true)
+        }
         (_, Some(state)) => stop(&paths, &engine, &state, &notices).map(|()| true),
         (Command::Stop | Command::Pause, None) => {
             eprintln!("noshot: nothing is being recorded");
@@ -384,17 +429,28 @@ pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
             Ok(false)
         }
         _ => {
-            let show_menu = rec.menu && matches!(command, Command::Toggle | Command::Menu) && args.is_plain();
+            let show_menu =
+                rec.menu && matches!(command, Command::Toggle | Command::Menu) && args.is_plain();
             let menu = |rec: &Record| -> Result<Option<menu::Choices>> {
-                if show_menu { menu_wl::run(&cfg.style, rec) } else { Ok(Some(menu::Choices::from_config(rec))) }
+                if show_menu {
+                    menu_wl::run(&cfg.style, rec)
+                } else {
+                    Ok(Some(menu::Choices::from_config(rec)))
+                }
             };
             start(&paths, &engine, args, rec, &menu, &notices)
         }
     }
 }
 
-fn pick_target(args: &Args, rec: &Record, focused: impl FnOnce() -> Result<String>) -> Result<Target> {
-    let portal = Target::Portal { restore: rec.portal_restore };
+fn pick_target(
+    args: &Args,
+    rec: &Record,
+    focused: impl FnOnce() -> Result<String>,
+) -> Result<Target> {
+    let portal = Target::Portal {
+        restore: rec.portal_restore,
+    };
     Ok(if let Some(name) = &args.output {
         Target::Monitor(name.clone())
     } else if args.focused {
@@ -440,20 +496,38 @@ fn build_spec(args: &Args, rec: &Record, target: Target, output: PathBuf) -> Res
 /// `None` for a cancel) out.
 type MenuFn<'a> = &'a dyn Fn(&Record) -> Result<Option<menu::Choices>>;
 
-fn start(paths: &Paths, engine: &dyn Engine, args: &Args, rec: &Record, menu: MenuFn, notices: &Notices) -> Result<bool> {
+fn start(
+    paths: &Paths,
+    engine: &dyn Engine,
+    args: &Args,
+    rec: &Record,
+    menu: MenuFn,
+    notices: &Notices,
+) -> Result<bool> {
     let target = pick_target(args, rec, hyprland::focused_monitor)?;
     engine.check_target(&target)?;
     // the menu's choices go onto a copy of the config, then flags on top as
     // usual (a menu only opens when there are no flags to override)
-    let Some(choices) = menu(rec)? else { return Ok(false) };
+    let Some(choices) = menu(rec)? else {
+        return Ok(false);
+    };
     let rec = &choices.apply(rec);
     let duration = args.duration.unwrap_or(rec.duration);
-    anyhow::ensure!(duration <= 86400, "--duration must be at most 86400 seconds, not {duration}");
+    anyhow::ensure!(
+        duration <= 86400,
+        "--duration must be at most 86400 seconds, not {duration}"
+    );
     let dir = args.dir.clone().unwrap_or_else(|| config::expand(&rec.dir));
     let name_format = args.name_format.as_deref().unwrap_or(&rec.name_format);
     let file = output::unique_path(&dir, name_format, "mp4")?;
     let mut spec = build_spec(args, rec, target, file.clone())?;
-    let route = route_audio(&mut spec, rec, args.mic || rec.mic, args.audio || rec.audio, notices);
+    let route = route_audio(
+        &mut spec,
+        rec,
+        args.mic || rec.mic,
+        args.audio || rec.audio,
+        notices,
+    );
 
     // The state file is written once the recording has really begun, not
     // before: the widget treats a live pid as "recording", and while the
@@ -498,18 +572,35 @@ fn start(paths: &Paths, engine: &dyn Engine, args: &Args, rec: &Record, menu: Me
 /// track and mic / desktop sound can be switched live. If that fails (no
 /// pactl, an unroutable device name) the spec keeps recording the devices
 /// directly and the strip's toggles are disabled; that is said once.
-fn route_audio(spec: &mut Spec, rec: &Record, mic: bool, desktop: bool, notices: &Notices) -> clock::Audio {
+fn route_audio(
+    spec: &mut Spec,
+    rec: &Record,
+    mic: bool,
+    desktop: bool,
+    notices: &Notices,
+) -> clock::Audio {
     match audio::setup(&rec.mic_device, &rec.audio_device, mic, desktop) {
         Ok(route) => {
             spec.audio = vec![audio::gsr_source()];
             route
         }
         Err(e) => {
-            eprintln!("noshot: live audio control is unavailable, recording the devices directly: {e:#}");
+            eprintln!(
+                "noshot: live audio control is unavailable, recording the devices directly: {e:#}"
+            );
             if notices.info {
-                output::notify("Recording", "Live audio control is unavailable; the audio is recorded as chosen at start", None);
+                output::notify(
+                    "Recording",
+                    "Live audio control is unavailable; the audio is recorded as chosen at start",
+                    None,
+                );
             }
-            clock::Audio { live: false, mic, desktop, ..Default::default() }
+            clock::Audio {
+                live: false,
+                mic,
+                desktop,
+                ..Default::default()
+            }
         }
     }
 }
@@ -548,7 +639,11 @@ fn spawn_timer(state: &State, secs: u32, rec: &Record, notices: &Notices) {
     if let Err(e) = spawned {
         eprintln!("noshot: the auto-stop timer failed to start: {e}");
         if notices.info {
-            output::notify("Recording", &format!("Auto-stop after {secs}s is not active: {e}"), None);
+            output::notify(
+                "Recording",
+                &format!("Auto-stop after {secs}s is not active: {e}"),
+                None,
+            );
         }
     }
 }
@@ -561,13 +656,24 @@ const TIMER_POLL: Duration = Duration::from_millis(500);
 /// `stop_after` in the clock file. Ends quietly when the recording is gone,
 /// replaced, or `stop_after` was cleared.
 pub fn run_timer(args: &[String]) -> Result<()> {
-    let [pid, start, saved, info, binary] = args else { bail!("{TIMER}: expected pid start saved info binary") };
+    let [pid, start, saved, info, binary] = args else {
+        bail!("{TIMER}: expected pid start saved info binary")
+    };
     let (pid, start): (u32, u64) = (pid.parse()?, start.parse()?);
-    let notices = Notices { saved: saved == "true", info: info == "true" };
+    let notices = Notices {
+        saved: saved == "true",
+        info: info == "true",
+    };
     let paths = Paths::runtime();
     let engine = gsr::Gsr::new(binary, &paths.socket, &paths.log);
     let decide = |paths: &Paths| {
-        clock::timer_decision(read_live(paths).as_ref(), &clock::read(&paths.clock), pid, start, now_f64())
+        clock::timer_decision(
+            read_live(paths).as_ref(),
+            &clock::read(&paths.clock),
+            pid,
+            start,
+            now_f64(),
+        )
     };
     loop {
         match decide(&paths) {
@@ -578,7 +684,9 @@ pub fn run_timer(args: &[String]) -> Result<()> {
                     let _lock = lock(&paths)?;
                     // a pause or a new limit may have come in while waiting for the lock
                     match (decide(&paths), read_live(&paths)) {
-                        (clock::Timer::Stop, Some(state)) => stop(&paths, &engine, &state, &notices).map(|()| true),
+                        (clock::Timer::Stop, Some(state)) => {
+                            stop(&paths, &engine, &state, &notices).map(|()| true)
+                        }
                         (clock::Timer::Wait, _) => Ok(false),
                         _ => Ok(true),
                     }
@@ -604,14 +712,30 @@ fn pause(paths: &Paths, engine: &dyn Engine, state: &State, notices: &Notices) -
 }
 
 /// Pause or resume: the engine, then the state file and the clock.
-fn set_pause(paths: &Paths, engine: &dyn Engine, state: &State, paused: bool, notify: bool) -> Result<()> {
+fn set_pause(
+    paths: &Paths,
+    engine: &dyn Engine,
+    state: &State,
+    paused: bool,
+    notify: bool,
+) -> Result<()> {
     if state.mode != "record" {
         bail!("only a recording can be paused, not the replay buffer");
     }
     engine.set_paused(state, paused)?;
-    write_state(paths, &State { paused, ..state.clone() })?;
+    write_state(
+        paths,
+        &State {
+            paused,
+            ..state.clone()
+        },
+    )?;
     let mut clock = clock::read(&paths.clock);
-    if paused { clock.pause(now_f64()) } else { clock.resume(now_f64()) }
+    if paused {
+        clock.pause(now_f64())
+    } else {
+        clock.resume(now_f64())
+    }
     clock::write(&paths.clock, &clock)?;
     if notify {
         output::notify("Recording", if paused { "Paused" } else { "Resumed" }, None);
@@ -624,21 +748,34 @@ fn set_pause(paths: &Paths, engine: &dyn Engine, state: &State, paused: bool, no
 /// Whether `args` (a process's command line) is the auto-stop timer for the
 /// recording `pid`/`start`.
 fn is_timer_for(args: &[String], pid: u32, start: u64) -> bool {
-    args.get(1).is_some_and(|a| a == TIMER) && args.get(2) == Some(&pid.to_string()) && args.get(3) == Some(&start.to_string())
+    args.get(1).is_some_and(|a| a == TIMER)
+        && args.get(2) == Some(&pid.to_string())
+        && args.get(3) == Some(&start.to_string())
 }
 
 fn timer_running(pid: u32, start: u64) -> bool {
-    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return false;
+    };
     dir.flatten().any(|e| {
-        e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
-            && std::fs::read(e.path().join("cmdline")).is_ok_and(|raw| is_timer_for(&adopt::split_cmdline(&raw), pid, start))
+        e.file_name()
+            .to_str()
+            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            && std::fs::read(e.path().join("cmdline"))
+                .is_ok_and(|raw| is_timer_for(&adopt::split_cmdline(&raw), pid, start))
     })
 }
 
 /// `record-menu` during a recording: pause (unless it is paused already),
 /// show the strip, then do what it asks. Mute switches are applied while it is
 /// open; a new auto-stop limit is written to the clock file when it closes.
-fn live_strip(paths: &Paths, engine: &dyn Engine, state: &State, cfg: &Config, notices: &Notices) -> Result<()> {
+fn live_strip(
+    paths: &Paths,
+    engine: &dyn Engine,
+    state: &State,
+    cfg: &Config,
+    notices: &Notices,
+) -> Result<()> {
     if state.mode != "record" {
         bail!("only a recording has a strip, not the replay buffer");
     }
@@ -647,7 +784,16 @@ fn live_strip(paths: &Paths, engine: &dyn Engine, state: &State, cfg: &Config, n
         set_pause(paths, engine, state, true, false)?;
     }
     let resume = |why: &str| {
-        if let Err(e) = set_pause(paths, engine, &State { paused: true, ..state.clone() }, false, false) {
+        if let Err(e) = set_pause(
+            paths,
+            engine,
+            &State {
+                paused: true,
+                ..state.clone()
+            },
+            false,
+            false,
+        ) {
             eprintln!("noshot: could not resume after {why}: {e:#}");
         }
     };
@@ -705,7 +851,17 @@ fn live_strip(paths: &Paths, engine: &dyn Engine, state: &State, cfg: &Config, n
         strip::Outcome::Resume => resume("closing the strip"),
         strip::Outcome::Restore if !was_paused => resume("closing the strip"),
         strip::Outcome::Restore | strip::Outcome::StayPaused => {}
-        strip::Outcome::Stop => return stop(paths, engine, &State { paused: true, ..state.clone() }, notices),
+        strip::Outcome::Stop => {
+            return stop(
+                paths,
+                engine,
+                &State {
+                    paused: true,
+                    ..state.clone()
+                },
+                notices,
+            );
+        }
     }
     Ok(())
 }
@@ -729,7 +885,10 @@ fn stop(paths: &Paths, engine: &dyn Engine, state: &State, notices: &Notices) ->
     }
     if notices.saved {
         let secs = clock.active_secs(state.start, now_f64()) as u64;
-        output::notify_saved(&format!("Recording saved · {:02}:{:02}", secs / 60, secs % 60), &file);
+        output::notify_saved(
+            &format!("Recording saved · {:02}:{:02}", secs / 60, secs % 60),
+            &file,
+        );
     }
     Ok(())
 }
@@ -776,7 +935,10 @@ mod tests {
         let dir = tmp("state");
         let paths = Paths::in_dir(&dir);
         write_state(&paths, &state()).unwrap();
-        assert_eq!(State::parse(&std::fs::read_to_string(&paths.state).unwrap()), Some(state()));
+        assert_eq!(
+            State::parse(&std::fs::read_to_string(&paths.state).unwrap()),
+            Some(state())
+        );
         assert!(!dir.join("noshot-record.state.tmp").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -786,7 +948,14 @@ mod tests {
         let dir = tmp("stale");
         let paths = Paths::in_dir(&dir);
         // pid_max is at most 2^22, so this one can't exist
-        write_state(&paths, &State { pid: u32::MAX - 1, ..state() }).unwrap();
+        write_state(
+            &paths,
+            &State {
+                pid: u32::MAX - 1,
+                ..state()
+            },
+        )
+        .unwrap();
         std::fs::write(&paths.socket, "").unwrap();
         assert_eq!(read_live(&paths), None);
         assert!(!paths.state.exists() && !paths.socket.exists());
@@ -798,7 +967,14 @@ mod tests {
         // our own pid is alive but it is not the recorder
         let dir = tmp("reused");
         let paths = Paths::in_dir(&dir);
-        write_state(&paths, &State { pid: std::process::id(), ..state() }).unwrap();
+        write_state(
+            &paths,
+            &State {
+                pid: std::process::id(),
+                ..state()
+            },
+        )
+        .unwrap();
         assert_eq!(read_live(&paths), None);
         assert!(!paths.state.exists());
         let _ = std::fs::remove_dir_all(dir);
@@ -808,8 +984,15 @@ mod tests {
     fn live_state_is_kept() {
         let dir = tmp("live");
         let paths = Paths::in_dir(&dir);
-        let comm = std::fs::read_to_string("/proc/self/comm").unwrap().trim().to_string();
-        let s = State { pid: std::process::id(), comm, ..state() };
+        let comm = std::fs::read_to_string("/proc/self/comm")
+            .unwrap()
+            .trim()
+            .to_string();
+        let s = State {
+            pid: std::process::id(),
+            comm,
+            ..state()
+        };
         write_state(&paths, &s).unwrap();
         assert_eq!(read_live(&paths), Some(s));
         let _ = std::fs::remove_dir_all(dir);
@@ -818,7 +1001,10 @@ mod tests {
     #[test]
     fn comm_is_matched_by_prefix() {
         // the kernel cuts comm at 15 characters
-        assert!(pid_alive(std::process::id(), std::fs::read_to_string("/proc/self/comm").unwrap().trim()));
+        assert!(pid_alive(
+            std::process::id(),
+            std::fs::read_to_string("/proc/self/comm").unwrap().trim()
+        ));
         assert!(!pid_alive(u32::MAX - 1, "x"));
     }
 
@@ -832,7 +1018,10 @@ mod tests {
             status_json(Some(&state()), 1000 + 75),
             r#"{"recording":true,"mode":"record","paused":false,"elapsed":"01:15","file":"/v/a b.mp4","text":"REC 01:15"}"#
         );
-        let paused = State { paused: true, ..state() };
+        let paused = State {
+            paused: true,
+            ..state()
+        };
         let j: serde_json::Value = serde_json::from_str(&status_json(Some(&paused), 1003)).unwrap();
         assert_eq!(j["paused"], true);
         assert_eq!(j["text"], "PAUSED 00:03");
@@ -845,7 +1034,10 @@ mod tests {
         let rec = Record::default();
         let t = Target::Monitor("DP-1".into());
         let s = build_spec(&Args::default(), &rec, t.clone(), "/v/a.mp4".into()).unwrap();
-        assert_eq!((s.fps, s.quality.as_str(), s.codec.as_str(), s.cursor), (60, "very_high", "h264", true));
+        assert_eq!(
+            (s.fps, s.quality.as_str(), s.codec.as_str(), s.cursor),
+            (60, "very_high", "h264", true)
+        );
         assert!(s.audio.is_empty());
 
         let args = Args {
@@ -859,39 +1051,131 @@ mod tests {
         };
         let s = build_spec(&args, &rec, t.clone(), "/v/a.mp4".into()).unwrap();
         assert_eq!(s.audio, vec!["default_output", "default_input"]);
-        assert_eq!((s.fps, s.quality.as_str(), s.codec.as_str(), s.cursor), (30, "high", "hevc", false));
+        assert_eq!(
+            (s.fps, s.quality.as_str(), s.codec.as_str(), s.cursor),
+            (30, "high", "hevc", false)
+        );
 
         // --cursor turns it back on when the config has it off
-        let off = Record { cursor: false, ..Record::default() };
-        assert!(build_spec(&Args { cursor: true, ..Args::default() }, &off, t.clone(), "/x".into()).unwrap().cursor);
-        assert!(!build_spec(&Args::default(), &off, t.clone(), "/x".into()).unwrap().cursor);
+        let off = Record {
+            cursor: false,
+            ..Record::default()
+        };
+        assert!(
+            build_spec(
+                &Args {
+                    cursor: true,
+                    ..Args::default()
+                },
+                &off,
+                t.clone(),
+                "/x".into()
+            )
+            .unwrap()
+            .cursor
+        );
+        assert!(
+            !build_spec(&Args::default(), &off, t.clone(), "/x".into())
+                .unwrap()
+                .cursor
+        );
 
         // configured device names are used
-        let rec = Record { audio: true, audio_device: "device:foo".into(), ..Record::default() };
-        assert_eq!(build_spec(&Args::default(), &rec, t.clone(), "/x".into()).unwrap().audio, vec!["device:foo"]);
+        let rec = Record {
+            audio: true,
+            audio_device: "device:foo".into(),
+            ..Record::default()
+        };
+        assert_eq!(
+            build_spec(&Args::default(), &rec, t.clone(), "/x".into())
+                .unwrap()
+                .audio,
+            vec!["device:foo"]
+        );
 
-        assert!(build_spec(&Args { codec: Some("gif".into()), ..Args::default() }, &Record::default(), t.clone(), "/x".into()).is_err());
-        assert!(build_spec(&Args { fps: Some(0), ..Args::default() }, &Record::default(), t, "/x".into()).is_err());
+        assert!(
+            build_spec(
+                &Args {
+                    codec: Some("gif".into()),
+                    ..Args::default()
+                },
+                &Record::default(),
+                t.clone(),
+                "/x".into()
+            )
+            .is_err()
+        );
+        assert!(
+            build_spec(
+                &Args {
+                    fps: Some(0),
+                    ..Args::default()
+                },
+                &Record::default(),
+                t,
+                "/x".into()
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn menu_only_for_plain_record() {
         assert!(Args::default().is_plain());
         // paths and notification flags pick no recording option
-        let plain = Args { dir: Some("/x".into()), name_format: Some("%Y".into()), no_notify: true, notify: true, ..Args::default() };
+        let plain = Args {
+            dir: Some("/x".into()),
+            name_format: Some("%Y".into()),
+            no_notify: true,
+            notify: true,
+            ..Args::default()
+        };
         assert!(plain.is_plain());
         let flagged = [
-            Args { output: Some("DP-1".into()), ..Args::default() },
-            Args { pick: true, ..Args::default() },
-            Args { focused: true, ..Args::default() },
-            Args { audio: true, ..Args::default() },
-            Args { mic: true, ..Args::default() },
-            Args { cursor: true, ..Args::default() },
-            Args { no_cursor: true, ..Args::default() },
-            Args { fps: Some(30), ..Args::default() },
-            Args { quality: Some("high".into()), ..Args::default() },
-            Args { codec: Some("hevc".into()), ..Args::default() },
-            Args { duration: Some(0), ..Args::default() },
+            Args {
+                output: Some("DP-1".into()),
+                ..Args::default()
+            },
+            Args {
+                pick: true,
+                ..Args::default()
+            },
+            Args {
+                focused: true,
+                ..Args::default()
+            },
+            Args {
+                audio: true,
+                ..Args::default()
+            },
+            Args {
+                mic: true,
+                ..Args::default()
+            },
+            Args {
+                cursor: true,
+                ..Args::default()
+            },
+            Args {
+                no_cursor: true,
+                ..Args::default()
+            },
+            Args {
+                fps: Some(30),
+                ..Args::default()
+            },
+            Args {
+                quality: Some("high".into()),
+                ..Args::default()
+            },
+            Args {
+                codec: Some("hevc".into()),
+                ..Args::default()
+            },
+            Args {
+                duration: Some(0),
+                ..Args::default()
+            },
         ];
         for a in flagged {
             assert!(!a.is_plain());
@@ -905,19 +1189,56 @@ mod tests {
         // gone, or stopped by hand
         assert!(!same_recording(None, 4242, 1000));
         // stopped and started again: new pid, or a new start with a reused pid
-        assert!(!same_recording(Some(&State { pid: 4243, ..s.clone() }), 4242, 1000));
-        assert!(!same_recording(Some(&State { start: 1005, ..s.clone() }), 4242, 1000));
+        assert!(!same_recording(
+            Some(&State {
+                pid: 4243,
+                ..s.clone()
+            }),
+            4242,
+            1000
+        ));
+        assert!(!same_recording(
+            Some(&State {
+                start: 1005,
+                ..s.clone()
+            }),
+            4242,
+            1000
+        ));
         // a replay buffer is not a recording
-        assert!(!same_recording(Some(&State { mode: "replay".into(), ..s }), 4242, 1000));
+        assert!(!same_recording(
+            Some(&State {
+                mode: "replay".into(),
+                ..s
+            }),
+            4242,
+            1000
+        ));
     }
 
     #[test]
     fn timer_processes_are_recognised() {
         let a = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        assert!(is_timer_for(&a("/bin/noshot __record-timer 4242 1000 true true gpu-screen-recorder"), 4242, 1000));
-        assert!(!is_timer_for(&a("/bin/noshot __record-timer 4242 1000 true true x"), 4243, 1000));
-        assert!(!is_timer_for(&a("/bin/noshot __record-timer 4242 1000 true true x"), 4242, 1001));
-        assert!(!is_timer_for(&a("/bin/noshot record 4242 1000"), 4242, 1000));
+        assert!(is_timer_for(
+            &a("/bin/noshot __record-timer 4242 1000 true true gpu-screen-recorder"),
+            4242,
+            1000
+        ));
+        assert!(!is_timer_for(
+            &a("/bin/noshot __record-timer 4242 1000 true true x"),
+            4243,
+            1000
+        ));
+        assert!(!is_timer_for(
+            &a("/bin/noshot __record-timer 4242 1000 true true x"),
+            4242,
+            1001
+        ));
+        assert!(!is_timer_for(
+            &a("/bin/noshot record 4242 1000"),
+            4242,
+            1000
+        ));
         assert!(!is_timer_for(&a("noshot"), 4242, 1000));
     }
 
@@ -944,10 +1265,20 @@ mod tests {
     fn pause_toggles_state_and_clock() {
         let dir = tmp("pause");
         let paths = Paths::in_dir(&dir);
-        let quiet = Notices { saved: false, info: false };
+        let quiet = Notices {
+            saved: false,
+            info: false,
+        };
         let engine = Fake(Default::default(), false);
         write_state(&paths, &state()).unwrap();
-        clock::write(&paths.clock, &clock::Clock { stop_after: Some(9.0), ..Default::default() }).unwrap();
+        clock::write(
+            &paths.clock,
+            &clock::Clock {
+                stop_after: Some(9.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
         pause(&paths, &engine, &state(), &quiet).unwrap();
         let s = State::parse(&std::fs::read_to_string(&paths.state).unwrap()).unwrap();
@@ -967,7 +1298,10 @@ mod tests {
         // the state file keeps exactly the widget's keys
         let text = std::fs::read_to_string(&paths.state).unwrap();
         let keys: Vec<&str> = text.lines().map(|l| l.split('=').next().unwrap()).collect();
-        assert_eq!(keys, ["pid", "comm", "backend", "mode", "file", "start", "paused"]);
+        assert_eq!(
+            keys,
+            ["pid", "comm", "backend", "mode", "file", "start", "paused"]
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -975,12 +1309,22 @@ mod tests {
     fn failed_pause_changes_nothing() {
         let dir = tmp("pause-fail");
         let paths = Paths::in_dir(&dir);
-        let quiet = Notices { saved: false, info: false };
+        let quiet = Notices {
+            saved: false,
+            info: false,
+        };
         write_state(&paths, &state()).unwrap();
         assert!(pause(&paths, &Fake(Default::default(), true), &state(), &quiet).is_err());
-        assert!(!State::parse(&std::fs::read_to_string(&paths.state).unwrap()).unwrap().paused);
+        assert!(
+            !State::parse(&std::fs::read_to_string(&paths.state).unwrap())
+                .unwrap()
+                .paused
+        );
         assert!(!paths.clock.exists());
-        let replay = State { mode: "replay".into(), ..state() };
+        let replay = State {
+            mode: "replay".into(),
+            ..state()
+        };
         assert!(pause(&paths, &Fake(Default::default(), false), &replay, &quiet).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -989,7 +1333,14 @@ mod tests {
     fn stale_cleanup_removes_the_clock_too() {
         let dir = tmp("stale-clock");
         let paths = Paths::in_dir(&dir);
-        write_state(&paths, &State { pid: u32::MAX - 1, ..state() }).unwrap();
+        write_state(
+            &paths,
+            &State {
+                pid: u32::MAX - 1,
+                ..state()
+            },
+        )
+        .unwrap();
         clock::write(&paths.clock, &clock::Clock::default()).unwrap();
         assert_eq!(read_live(&paths), None);
         assert!(!paths.clock.exists());
@@ -1001,17 +1352,73 @@ mod tests {
         let rec = Record::default();
         let focused = || Ok("DP-2".to_string());
         let portal = Target::Portal { restore: false };
-        assert_eq!(pick_target(&Args::default(), &rec, focused).unwrap(), portal);
-        assert_eq!(pick_target(&Args { pick: true, ..Args::default() }, &rec, focused).unwrap(), portal);
-        assert_eq!(pick_target(&Args { focused: true, ..Args::default() }, &rec, focused).unwrap(), Target::Monitor("DP-2".into()));
         assert_eq!(
-            pick_target(&Args { output: Some("DP-1".into()), ..Args::default() }, &rec, focused).unwrap(),
+            pick_target(&Args::default(), &rec, focused).unwrap(),
+            portal
+        );
+        assert_eq!(
+            pick_target(
+                &Args {
+                    pick: true,
+                    ..Args::default()
+                },
+                &rec,
+                focused
+            )
+            .unwrap(),
+            portal
+        );
+        assert_eq!(
+            pick_target(
+                &Args {
+                    focused: true,
+                    ..Args::default()
+                },
+                &rec,
+                focused
+            )
+            .unwrap(),
+            Target::Monitor("DP-2".into())
+        );
+        assert_eq!(
+            pick_target(
+                &Args {
+                    output: Some("DP-1".into()),
+                    ..Args::default()
+                },
+                &rec,
+                focused
+            )
+            .unwrap(),
             Target::Monitor("DP-1".into())
         );
-        let cfg = Record { target: RecordTarget::Focused, ..Record::default() };
-        assert_eq!(pick_target(&Args::default(), &cfg, focused).unwrap(), Target::Monitor("DP-2".into()));
-        assert_eq!(pick_target(&Args { pick: true, ..Args::default() }, &cfg, focused).unwrap(), portal);
-        let cfg = Record { portal_restore: true, ..Record::default() };
-        assert_eq!(pick_target(&Args::default(), &cfg, focused).unwrap(), Target::Portal { restore: true });
+        let cfg = Record {
+            target: RecordTarget::Focused,
+            ..Record::default()
+        };
+        assert_eq!(
+            pick_target(&Args::default(), &cfg, focused).unwrap(),
+            Target::Monitor("DP-2".into())
+        );
+        assert_eq!(
+            pick_target(
+                &Args {
+                    pick: true,
+                    ..Args::default()
+                },
+                &cfg,
+                focused
+            )
+            .unwrap(),
+            portal
+        );
+        let cfg = Record {
+            portal_restore: true,
+            ..Record::default()
+        };
+        assert_eq!(
+            pick_target(&Args::default(), &cfg, focused).unwrap(),
+            Target::Portal { restore: true }
+        );
     }
 }

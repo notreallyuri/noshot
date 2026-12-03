@@ -39,20 +39,33 @@ impl Rect {
     }
 
     pub fn contains(&self, x: f64, y: f64) -> bool {
-        x >= self.x as f64 && y >= self.y as f64 && x < self.right() as f64 && y < self.bottom() as f64
+        x >= self.x as f64
+            && y >= self.y as f64
+            && x < self.right() as f64
+            && y < self.bottom() as f64
     }
 
     pub fn intersect(&self, other: &Rect) -> Option<Rect> {
         let x = self.x.max(other.x);
         let y = self.y.max(other.y);
-        let r = Rect::new(x, y, self.right().min(other.right()) - x, self.bottom().min(other.bottom()) - y);
+        let r = Rect::new(
+            x,
+            y,
+            self.right().min(other.right()) - x,
+            self.bottom().min(other.bottom()) - y,
+        );
         (!r.is_empty()).then_some(r)
     }
 
     pub fn union(&self, other: &Rect) -> Rect {
         let x = self.x.min(other.x);
         let y = self.y.min(other.y);
-        Rect::new(x, y, self.right().max(other.right()) - x, self.bottom().max(other.bottom()) - y)
+        Rect::new(
+            x,
+            y,
+            self.right().max(other.right()) - x,
+            self.bottom().max(other.bottom()) - y,
+        )
     }
 }
 
@@ -68,7 +81,11 @@ pub struct Image {
 impl Image {
     /// A fully transparent image.
     pub fn new(width: u32, height: u32) -> Self {
-        Self { width, height, data: vec![0; width as usize * height as usize * 4] }
+        Self {
+            width,
+            height,
+            data: vec![0; width as usize * height as usize * 4],
+        }
     }
 
     pub fn stride(&self) -> usize {
@@ -112,7 +129,10 @@ impl Shot {
 /// pixel density among those monitors; parts of `area` that fall between
 /// monitors stay transparent.
 pub fn compose(shots: &[Shot], area: Rect) -> Option<Image> {
-    let touched: Vec<&Shot> = shots.iter().filter(|s| s.logical.intersect(&area).is_some()).collect();
+    let touched: Vec<&Shot> = shots
+        .iter()
+        .filter(|s| s.logical.intersect(&area).is_some())
+        .collect();
     let scale = touched.iter().map(|s| s.scale()).fold(0.0_f64, f64::max);
     if scale <= 0.0 {
         return None;
@@ -154,10 +174,12 @@ pub fn compose(shots: &[Shot], area: Rect) -> Option<Image> {
             // mixed densities: nearest-neighbour from the coarser monitor
             for dy in dy0..dy1 {
                 let gy = area.y as f64 + (dy as f64 + 0.5) / scale;
-                let sy = (((gy - shot.logical.y as f64) * src_scale) as i64).clamp(0, src.height as i64 - 1);
+                let sy = (((gy - shot.logical.y as f64) * src_scale) as i64)
+                    .clamp(0, src.height as i64 - 1);
                 for dx in dx0..dx1 {
                     let gx = area.x as f64 + (dx as f64 + 0.5) / scale;
-                    let sx = (((gx - shot.logical.x as f64) * src_scale) as i64).clamp(0, src.width as i64 - 1);
+                    let sx = (((gx - shot.logical.x as f64) * src_scale) as i64)
+                        .clamp(0, src.width as i64 - 1);
                     let s = sy as usize * src_stride + sx as usize * 4;
                     let d = dy as usize * out_stride + dx as usize * 4;
                     out.data[d..d + 4].copy_from_slice(&src.data[s..s + 4]);
@@ -183,8 +205,16 @@ mod tests {
     #[test]
     fn crops_across_two_monitors() {
         let shots = vec![
-            Shot { name: "A".into(), logical: Rect::new(0, 0, 10, 10), image: solid(10, 10, 1) },
-            Shot { name: "B".into(), logical: Rect::new(10, 0, 10, 5), image: solid(10, 5, 2) },
+            Shot {
+                name: "A".into(),
+                logical: Rect::new(0, 0, 10, 10),
+                image: solid(10, 10, 1),
+            },
+            Shot {
+                name: "B".into(),
+                logical: Rect::new(10, 0, 10, 5),
+                image: solid(10, 5, 2),
+            },
         ];
         let img = compose(&shots, Rect::new(8, 3, 4, 4)).unwrap();
         assert_eq!((img.width, img.height), (4, 4));
@@ -198,8 +228,16 @@ mod tests {
     #[test]
     fn upscales_low_density_monitor() {
         let shots = vec![
-            Shot { name: "hi".into(), logical: Rect::new(0, 0, 5, 5), image: solid(10, 10, 1) },
-            Shot { name: "lo".into(), logical: Rect::new(5, 0, 5, 5), image: solid(5, 5, 2) },
+            Shot {
+                name: "hi".into(),
+                logical: Rect::new(0, 0, 5, 5),
+                image: solid(10, 10, 1),
+            },
+            Shot {
+                name: "lo".into(),
+                logical: Rect::new(5, 0, 5, 5),
+                image: solid(5, 5, 2),
+            },
         ];
         let img = compose(&shots, Rect::new(0, 0, 10, 5)).unwrap();
         assert_eq!((img.width, img.height), (20, 10));
@@ -208,6 +246,9 @@ mod tests {
 
     #[test]
     fn rect_from_corners_any_order() {
-        assert_eq!(Rect::from_corners((5.5, 9.0), (1.2, 2.0)), Rect::new(1, 2, 5, 7));
+        assert_eq!(
+            Rect::from_corners((5.5, 9.0), (1.2, 2.0)),
+            Rect::new(1, 2, 5, 7)
+        );
     }
 }

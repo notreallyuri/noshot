@@ -19,18 +19,37 @@ impl Color {
             return Err(bad());
         }
         let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| bad());
-        Ok(Color(byte(0)?, byte(2)?, byte(4)?, if hex.len() == 8 { byte(6)? } else { 255 }))
+        Ok(Color(
+            byte(0)?,
+            byte(2)?,
+            byte(4)?,
+            if hex.len() == 8 { byte(6)? } else { 255 },
+        ))
     }
 
     /// The same colour with its alpha multiplied by `k`.
     pub fn fade(self, k: f32) -> Color {
-        Color(self.0, self.1, self.2, (self.3 as f32 * k).round().clamp(0.0, 255.0) as u8)
+        Color(
+            self.0,
+            self.1,
+            self.2,
+            (self.3 as f32 * k).round().clamp(0.0, 255.0) as u8,
+        )
     }
 
     /// Linear blend towards `o`, `t` in 0..=1 (alpha included).
     pub fn mix(self, o: Color, t: f32) -> Color {
-        let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8;
-        Color(m(self.0, o.0), m(self.1, o.1), m(self.2, o.2), m(self.3, o.3))
+        let m = |a: u8, b: u8| {
+            (a as f32 + (b as f32 - a as f32) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        Color(
+            m(self.0, o.0),
+            m(self.1, o.1),
+            m(self.2, o.2),
+            m(self.3, o.3),
+        )
     }
 
     pub fn opaque(self) -> Color {
@@ -79,7 +98,11 @@ impl Canvas<'_> {
             *dst = (src as f32 * a + *dst as f32 * (1.0 - a)).round() as u8;
         }
         // premultiplied "over": the new alpha is a + dst_alpha * (1 - a)
-        px[3] = if self.translucent { (a * 255.0 + px[3] as f32 * (1.0 - a)).round() as u8 } else { 255 };
+        px[3] = if self.translucent {
+            (a * 255.0 + px[3] as f32 * (1.0 - a)).round() as u8
+        } else {
+            255
+        };
     }
 
     /// Pixel range covering [lo, hi), clipped to `max`.
@@ -177,8 +200,11 @@ impl Canvas<'_> {
         }
         let bw = xs.len();
         let mut cov = vec![0.0_f32; bw * ys.len()];
-        let segments: Vec<_> =
-            if pts.len() == 1 { vec![(first, first)] } else { pts.windows(2).map(|w| (w[0], w[1])).collect() };
+        let segments: Vec<_> = if pts.len() == 1 {
+            vec![(first, first)]
+        } else {
+            pts.windows(2).map(|w| (w[0], w[1])).collect()
+        };
         for (a, b) in segments {
             let sx = Self::span(a.0.min(b.0) - r - 1.0, a.0.max(b.0) + r + 1.0, xs.end);
             let sy = Self::span(a.1.min(b.1) - r - 1.0, a.1.max(b.1) + r + 1.0, ys.end);
@@ -187,7 +213,11 @@ impl Canvas<'_> {
             for y in sy.start.max(ys.start)..sy.end {
                 for x in sx.start.max(xs.start)..sx.end {
                     let (px, py) = (x as f32 + 0.5 - a.0, y as f32 + 0.5 - a.1);
-                    let t = if len2 > 0.0 { ((px * dx + py * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                    let t = if len2 > 0.0 {
+                        ((px * dx + py * dy) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
                     let d = ((px - t * dx).powi(2) + (py - t * dy).powi(2)).sqrt();
                     let v = &mut cov[(y - ys.start) * bw + (x - xs.start)];
                     *v = v.max(r + 0.5 - d);
@@ -203,8 +233,14 @@ impl Canvas<'_> {
 
     /// A filled triangle, anti-aliased.
     pub fn triangle(&mut self, p: [(f32, f32); 3], c: Color, clip: Clip) {
-        let lo = (p.iter().map(|q| q.0).fold(f32::MAX, f32::min), p.iter().map(|q| q.1).fold(f32::MAX, f32::min));
-        let hi = (p.iter().map(|q| q.0).fold(f32::MIN, f32::max), p.iter().map(|q| q.1).fold(f32::MIN, f32::max));
+        let lo = (
+            p.iter().map(|q| q.0).fold(f32::MAX, f32::min),
+            p.iter().map(|q| q.1).fold(f32::MAX, f32::min),
+        );
+        let hi = (
+            p.iter().map(|q| q.0).fold(f32::MIN, f32::max),
+            p.iter().map(|q| q.1).fold(f32::MIN, f32::max),
+        );
         let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[1].1 - p[0].1) * (p[2].0 - p[0].0);
         if area == 0.0 {
             return;
@@ -233,8 +269,18 @@ impl Canvas<'_> {
     /// square on a grid starting at `grid`; each is averaged over the part of
     /// it inside `clip` and painted over the part inside `area` too.
     pub fn pixelate(&mut self, area: Clip, block: f32, grid: (f32, f32), clip: Clip) {
-        let clip = (clip.0, clip.1, clip.2.min(self.width), clip.3.min(self.height));
-        let area = (area.0.max(clip.0), area.1.max(clip.1), area.2.min(clip.2), area.3.min(clip.3));
+        let clip = (
+            clip.0,
+            clip.1,
+            clip.2.min(self.width),
+            clip.3.min(self.height),
+        );
+        let area = (
+            area.0.max(clip.0),
+            area.1.max(clip.1),
+            area.2.min(clip.2),
+            area.3.min(clip.3),
+        );
         if area.0 >= area.2 || area.1 >= area.3 || block < 1.0 {
             return;
         }
@@ -243,8 +289,14 @@ impl Canvas<'_> {
         let last = |v: usize, origin: f32| ((v as f32 - origin) / block).ceil() as i64;
         for by in first(area.1, grid.1)..last(area.3, grid.1) {
             for bx in first(area.0, grid.0)..last(area.2, grid.0) {
-                let (x0, x1) = (edge(bx, grid.0).max(clip.0 as i64), edge(bx + 1, grid.0).min(clip.2 as i64));
-                let (y0, y1) = (edge(by, grid.1).max(clip.1 as i64), edge(by + 1, grid.1).min(clip.3 as i64));
+                let (x0, x1) = (
+                    edge(bx, grid.0).max(clip.0 as i64),
+                    edge(bx + 1, grid.0).min(clip.2 as i64),
+                );
+                let (y0, y1) = (
+                    edge(by, grid.1).max(clip.1 as i64),
+                    edge(by + 1, grid.1).min(clip.3 as i64),
+                );
                 if x0 >= x1 || y0 >= y1 {
                     continue;
                 }
@@ -261,7 +313,8 @@ impl Canvas<'_> {
                 let avg = sum.map(|s| ((s + n / 2) / n) as u8);
                 for y in y0.max(area.1 as i64)..y1.min(area.3 as i64) {
                     for x in x0.max(area.0 as i64)..x1.min(area.2 as i64) {
-                        self.data[(y as usize * self.width + x as usize) * 4..][..3].copy_from_slice(&avg);
+                        self.data[(y as usize * self.width + x as usize) * 4..][..3]
+                            .copy_from_slice(&avg);
                     }
                 }
             }
@@ -304,7 +357,10 @@ impl Font {
     /// The font fontconfig picks for `pattern`. None if there's no usable
     /// font, in which case the overlay simply goes without text.
     pub fn load(pattern: &str, size: f32) -> Option<Font> {
-        let out = Command::new("fc-match").args(["-f", "%{file}", pattern]).output().ok()?;
+        let out = Command::new("fc-match")
+            .args(["-f", "%{file}", pattern])
+            .output()
+            .ok()?;
         let path = String::from_utf8(out.stdout).ok()?;
         let bytes = std::fs::read(path.trim()).ok()?;
         let inner = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).ok()?;
@@ -312,7 +368,9 @@ impl Font {
     }
 
     pub fn measure(&self, s: &str, px: f32) -> f32 {
-        s.chars().map(|c| self.inner.metrics(c, px).advance_width).sum()
+        s.chars()
+            .map(|c| self.inner.metrics(c, px).advance_width)
+            .sum()
     }
 
     /// Height of capital letters (and digits): what "vertically centred"
@@ -331,7 +389,9 @@ mod tests {
     fn colour_parsing() {
         assert_eq!(Color::parse("#0a84ff"), Ok(Color(10, 132, 255, 255)));
         assert_eq!(Color::parse("#FFFFFF28"), Ok(Color(255, 255, 255, 40)));
-        for bad in ["", "0a84ff", "#fff", "#12345", "#gg0000", "#0a84ff1", "#ééé"] {
+        for bad in [
+            "", "0a84ff", "#fff", "#12345", "#gg0000", "#0a84ff1", "#ééé",
+        ] {
             let e = Color::parse(bad).unwrap_err();
             assert!(e.contains("#rrggbb"), "{e}");
         }
@@ -342,10 +402,28 @@ mod tests {
         // radius 0 used to give the whole interior coverage 0.5 (half see-through)
         for r in [0.0, 0.3, 4.0] {
             let mut data = vec![0u8; 20 * 20 * 4];
-            let mut c = Canvas { data: &mut data, width: 20, height: 20, translucent: true };
-            c.rounded_rect(Box2 { x: 2.0, y: 2.0, w: 16.0, h: 16.0 }, r, Color(10, 20, 30, 255));
+            let mut c = Canvas {
+                data: &mut data,
+                width: 20,
+                height: 20,
+                translucent: true,
+            };
+            c.rounded_rect(
+                Box2 {
+                    x: 2.0,
+                    y: 2.0,
+                    w: 16.0,
+                    h: 16.0,
+                },
+                r,
+                Color(10, 20, 30, 255),
+            );
             for (x, y) in [(10, 10), (5, 5), (12, 4), (2, 10), (17, 10)] {
-                assert_eq!(&data[(y * 20 + x) * 4..][..4], &[30, 20, 10, 255], "radius {r} at {x},{y}");
+                assert_eq!(
+                    &data[(y * 20 + x) * 4..][..4],
+                    &[30, 20, 10, 255],
+                    "radius {r} at {x},{y}"
+                );
             }
         }
     }
@@ -353,10 +431,20 @@ mod tests {
     #[test]
     fn translucent_canvas_keeps_premultiplied_alpha() {
         let mut data = vec![0u8; 4];
-        let mut c = Canvas { data: &mut data, width: 1, height: 1, translucent: true };
+        let mut c = Canvas {
+            data: &mut data,
+            width: 1,
+            height: 1,
+            translucent: true,
+        };
         c.fill((0, 0, 1, 1), Color(255, 0, 0, 128));
         assert_eq!(data, [0, 0, 128, 128]);
-        let mut c = Canvas { data: &mut data, width: 1, height: 1, translucent: true };
+        let mut c = Canvas {
+            data: &mut data,
+            width: 1,
+            height: 1,
+            translucent: true,
+        };
         c.fill((0, 0, 1, 1), Color(255, 0, 0, 255));
         assert_eq!(data, [0, 0, 255, 255]);
     }
@@ -364,12 +452,22 @@ mod tests {
     #[test]
     fn panel_colour_on_cleared_translucent_canvas_is_premultiplied() {
         let mut data = vec![0u8; 4];
-        let mut c = Canvas { data: &mut data, width: 1, height: 1, translucent: true };
+        let mut c = Canvas {
+            data: &mut data,
+            width: 1,
+            height: 1,
+            translucent: true,
+        };
         c.fill((0, 0, 1, 1), Color(28, 28, 32, 0xeb));
         // B, G, R scaled by 235/255, alpha kept: ~92% opaque on screen
         assert_eq!(data, [29, 26, 26, 0xeb]);
         // an opaque layer on top replaces it
-        let mut c = Canvas { data: &mut data, width: 1, height: 1, translucent: true };
+        let mut c = Canvas {
+            data: &mut data,
+            width: 1,
+            height: 1,
+            translucent: true,
+        };
         c.fill((0, 0, 1, 1), Color(28, 28, 32, 255));
         assert_eq!(data, [32, 28, 28, 255]);
     }
@@ -377,8 +475,24 @@ mod tests {
     #[test]
     fn shadow_fades_out() {
         let mut data = vec![255u8; 60 * 60 * 4];
-        let mut c = Canvas { data: &mut data, width: 60, height: 60, translucent: false };
-        c.shadow(Box2 { x: 20.0, y: 20.0, w: 20.0, h: 20.0 }, 4.0, 10.0, 0.0, Color(0, 0, 0, 200));
+        let mut c = Canvas {
+            data: &mut data,
+            width: 60,
+            height: 60,
+            translucent: false,
+        };
+        c.shadow(
+            Box2 {
+                x: 20.0,
+                y: 20.0,
+                w: 20.0,
+                h: 20.0,
+            },
+            4.0,
+            10.0,
+            0.0,
+            Color(0, 0, 0, 200),
+        );
         let at = |x: usize, y: usize| data[(y * 60 + x) * 4];
         assert!(at(30, 15) < at(30, 8) && at(30, 30) < 100);
         assert_eq!(at(0, 0), 255);
@@ -387,8 +501,22 @@ mod tests {
     #[test]
     fn rounded_rect_fills_inside_and_leaves_corner() {
         let mut data = vec![0u8; 20 * 20 * 4];
-        let mut c = Canvas { data: &mut data, width: 20, height: 20, translucent: false };
-        c.rounded_rect(Box2 { x: 0.0, y: 0.0, w: 20.0, h: 20.0 }, 8.0, Color(255, 0, 0, 255));
+        let mut c = Canvas {
+            data: &mut data,
+            width: 20,
+            height: 20,
+            translucent: false,
+        };
+        c.rounded_rect(
+            Box2 {
+                x: 0.0,
+                y: 0.0,
+                w: 20.0,
+                h: 20.0,
+            },
+            8.0,
+            Color(255, 0, 0, 255),
+        );
         // centre is solid red (B,G,R,A order)
         assert_eq!(&data[(10 * 20 + 10) * 4..][..3], &[0, 0, 255]);
         // the very corner is outside the rounding
@@ -398,9 +526,19 @@ mod tests {
     #[test]
     fn polyline_covers_its_path_once() {
         let mut data = vec![0u8; 20 * 20 * 4];
-        let mut c = Canvas { data: &mut data, width: 20, height: 20, translucent: false };
+        let mut c = Canvas {
+            data: &mut data,
+            width: 20,
+            height: 20,
+            translucent: false,
+        };
         // a translucent line doubling back on itself is blended only once
-        c.polyline(&[(2.0, 10.0), (18.0, 10.0), (2.0, 10.0)], 4.0, Color(255, 0, 0, 128), (0, 0, 20, 20));
+        c.polyline(
+            &[(2.0, 10.0), (18.0, 10.0), (2.0, 10.0)],
+            4.0,
+            Color(255, 0, 0, 128),
+            (0, 0, 20, 20),
+        );
         let mid = data[(10 * 20 + 10) * 4 + 2];
         assert!((126..=130).contains(&mid), "{mid}");
         assert_eq!(data[(2 * 20 + 10) * 4 + 2], 0);
@@ -412,7 +550,12 @@ mod tests {
         for (i, px) in data.chunks_mut(4).enumerate() {
             px[0] = if i % 8 < 2 { 0 } else { 100 };
         }
-        let mut c = Canvas { data: &mut data, width: 8, height: 4, translucent: false };
+        let mut c = Canvas {
+            data: &mut data,
+            width: 8,
+            height: 4,
+            translucent: false,
+        };
         c.pixelate((0, 0, 8, 4), 4.0, (0.0, 0.0), (0, 0, 8, 4));
         assert_eq!(data[0], 50);
         assert_eq!(data[7 * 4], 100);

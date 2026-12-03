@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use rten_tensor::prelude::*;
 use rten_tensor::Tensor;
+use rten_tensor::prelude::*;
 use sha2::{Digest, Sha256};
 
 use crate::config::Ocr;
@@ -58,7 +58,10 @@ pub fn models_dir(cfg: &Ocr, xdg_cache: Option<&str>, home: Option<&str>) -> Res
     if !cfg.models_dir.trim().is_empty() {
         return Ok(crate::config::expand(&cfg.models_dir));
     }
-    match (xdg_cache.filter(|s| !s.is_empty()), home.filter(|s| !s.is_empty())) {
+    match (
+        xdg_cache.filter(|s| !s.is_empty()),
+        home.filter(|s| !s.is_empty()),
+    ) {
         (Some(x), _) => Ok(Path::new(x).join("noshot")),
         (None, Some(h)) => Ok(Path::new(h).join(".cache/noshot")),
         _ => bail!("cannot find a cache directory: neither XDG_CACHE_HOME nor HOME is set"),
@@ -66,7 +69,10 @@ pub fn models_dir(cfg: &Ocr, xdg_cache: Option<&str>, home: Option<&str>) -> Res
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub fn hash_matches(data: &[u8], expected: &str) -> bool {
@@ -162,7 +168,11 @@ pub fn ctc_decode(scores: &[f32], classes: usize, charset: &[String]) -> (String
     let mut text = String::new();
     let (mut prev, mut conf, mut n) = (usize::MAX, 0.0f32, 0u32);
     for step in scores.chunks_exact(classes) {
-        let (best, &p) = step.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap_or((0, &0.0));
+        let (best, &p) = step
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap_or((0, &0.0));
         if best != 0
             && best != prev
             && let Some(c) = charset.get(best)
@@ -185,10 +195,11 @@ pub fn order_rows(boxes: &[Quad]) -> Vec<Vec<usize>> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for i in idx {
         match rows.last_mut() {
-            Some(row) if {
-                let first = &boxes[row[0]];
-                (boxes[i].cy() - first.cy()).abs() < first.h().min(boxes[i].h()) / 2.0
-            } =>
+            Some(row)
+                if {
+                    let first = &boxes[row[0]];
+                    (boxes[i].cy() - first.cy()).abs() < first.h().min(boxes[i].h()) / 2.0
+                } =>
             {
                 row.push(i)
             }
@@ -205,7 +216,14 @@ pub fn order_rows(boxes: &[Quad]) -> Vec<Vec<usize>> {
 /// distance (the map holds shrunken text regions), mapped to image pixels by
 /// `scale` and clamped to `(w, h)`. Regions that are tiny or have a low mean
 /// score are dropped.
-pub fn find_boxes(prob: &[f32], pw: usize, ph: usize, scale: (f32, f32), offset: (f32, f32), size: (f32, f32)) -> Vec<Quad> {
+pub fn find_boxes(
+    prob: &[f32],
+    pw: usize,
+    ph: usize,
+    scale: (f32, f32),
+    offset: (f32, f32),
+    size: (f32, f32),
+) -> Vec<Quad> {
     const THRESH: f32 = 0.3;
     const BOX_THRESH: f32 = 0.5;
     const UNCLIP: f32 = 1.6;
@@ -261,7 +279,14 @@ pub fn find_boxes(prob: &[f32], pw: usize, ph: usize, scale: (f32, f32), offset:
 /// Bilinear resize of a B,G,R,A image region to `dw`x`dh`, into a planar f32
 /// tensor `[1, 3, dh, dw]` normalized as `(v/255 - mean) / std` per channel
 /// (channels stay in the capture's B,G,R order, which is what Paddle expects).
-fn to_tensor(img: &Image, region: Quad, dw: usize, dh: usize, mean: [f32; 3], std: [f32; 3]) -> Tensor<f32> {
+fn to_tensor(
+    img: &Image,
+    region: Quad,
+    dw: usize,
+    dh: usize,
+    mean: [f32; 3],
+    std: [f32; 3],
+) -> Tensor<f32> {
     let (sw, sh) = (img.width as usize, img.height as usize);
     // a region reaching past the image repeats the edge pixels
     let (rx, ry) = (region.x0, region.y0);
@@ -309,26 +334,47 @@ const PAD: f32 = 32.0;
 // ---- engine --------------------------------------------------------------
 
 fn run_model(model: &rten::Model, input: Tensor<f32>) -> Result<Tensor<f32>> {
-    let out = model.run_one(input.view().into(), None).map_err(|e| anyhow!("running the OCR model: {e}"))?;
-    out.try_into().map_err(|_| anyhow!("unexpected OCR model output type"))
+    let out = model
+        .run_one(input.view().into(), None)
+        .map_err(|e| anyhow!("running the OCR model: {e}"))?;
+    out.try_into()
+        .map_err(|_| anyhow!("unexpected OCR model output type"))
 }
 
 /// Recognize the text in an image. `fetching` is called before any model download.
 pub fn recognize(img: &Image, cfg: &Ocr, fetching: &mut dyn FnMut()) -> Result<String> {
-    let dir = models_dir(cfg, std::env::var("XDG_CACHE_HOME").ok().as_deref(), std::env::var("HOME").ok().as_deref())?;
+    let dir = models_dir(
+        cfg,
+        std::env::var("XDG_CACHE_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    )?;
     let det_path = ensure(&dir, &DETECTION, fetching)?;
     let rec_path = ensure(&dir, &RECOGNITION, fetching)?;
     let dict_path = ensure(&dir, &DICT, fetching)?;
-    let load = |p: &Path| rten::Model::load_file(p).map_err(|e| anyhow!("loading {}: {e}", p.display()));
+    let load =
+        |p: &Path| rten::Model::load_file(p).map_err(|e| anyhow!("loading {}: {e}", p.display()));
     let (det, rec) = (load(&det_path)?, load(&rec_path)?);
-    let charset = charset(&std::fs::read_to_string(&dict_path).context("reading the OCR dictionary")?);
+    let charset =
+        charset(&std::fs::read_to_string(&dict_path).context("reading the OCR dictionary")?);
 
     // margin of repeated edge pixels: the detector misses text touching the border
     let pad = PAD;
     let (pwid, phei) = (img.width as f32 + 2.0 * pad, img.height as f32 + 2.0 * pad);
     let (dw, dh) = det_size(pwid as u32, phei as u32);
-    let full = Quad { x0: -pad, y0: -pad, x1: pwid - pad, y1: phei - pad };
-    let input = to_tensor(img, full, dw, dh, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]);
+    let full = Quad {
+        x0: -pad,
+        y0: -pad,
+        x1: pwid - pad,
+        y1: phei - pad,
+    };
+    let input = to_tensor(
+        img,
+        full,
+        dw,
+        dh,
+        [0.485, 0.456, 0.406],
+        [0.229, 0.224, 0.225],
+    );
     let map = run_model(&det, input)?;
     let shape = map.shape().to_vec();
     let (ph, pw) = (shape[shape.len() - 2], shape[shape.len() - 1]);
@@ -349,7 +395,10 @@ pub fn recognize(img: &Image, cfg: &Ocr, fetching: &mut dyn FnMut()) -> Result<S
         let scores = run_model(&rec, to_tensor(img, *b, width, 48, [0.5; 3], [0.5; 3]))?;
         let classes = *scores.shape().last().unwrap_or(&0);
         if classes != charset.len() {
-            bail!("OCR model and dictionary disagree ({classes} classes, {} labels)", charset.len());
+            bail!(
+                "OCR model and dictionary disagree ({classes} classes, {} labels)",
+                charset.len()
+            );
         }
         let (text, conf) = ctc_decode(&scores.to_vec(), classes, &charset);
         if conf >= 0.3 {
@@ -357,9 +406,16 @@ pub fn recognize(img: &Image, cfg: &Ocr, fetching: &mut dyn FnMut()) -> Result<S
         }
     }
     let lines = order_rows(&boxes).into_iter().map(|row| {
-        row.iter().map(|&i| texts[i].trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")
+        row.iter()
+            .map(|&i| texts[i].trim())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
     });
-    Ok(lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"))
+    Ok(lines
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 #[cfg(test)]
@@ -369,12 +425,24 @@ mod tests {
     #[test]
     fn dir_prefers_config_then_xdg_then_home() {
         let mut cfg = Ocr::default();
-        assert_eq!(models_dir(&cfg, Some("/x"), Some("/h")).unwrap(), PathBuf::from("/x/noshot"));
-        assert_eq!(models_dir(&cfg, Some(""), Some("/h")).unwrap(), PathBuf::from("/h/.cache/noshot"));
-        assert_eq!(models_dir(&cfg, None, Some("/h")).unwrap(), PathBuf::from("/h/.cache/noshot"));
+        assert_eq!(
+            models_dir(&cfg, Some("/x"), Some("/h")).unwrap(),
+            PathBuf::from("/x/noshot")
+        );
+        assert_eq!(
+            models_dir(&cfg, Some(""), Some("/h")).unwrap(),
+            PathBuf::from("/h/.cache/noshot")
+        );
+        assert_eq!(
+            models_dir(&cfg, None, Some("/h")).unwrap(),
+            PathBuf::from("/h/.cache/noshot")
+        );
         assert!(models_dir(&cfg, None, None).is_err());
         cfg.models_dir = "/m".into();
-        assert_eq!(models_dir(&cfg, Some("/x"), Some("/h")).unwrap(), PathBuf::from("/m"));
+        assert_eq!(
+            models_dir(&cfg, Some("/x"), Some("/h")).unwrap(),
+            PathBuf::from("/m")
+        );
     }
 
     #[test]
@@ -420,7 +488,12 @@ mod tests {
 
     #[test]
     fn rows_follow_reading_order() {
-        let q = |x0: f32, y0: f32| Quad { x0, y0, x1: x0 + 50.0, y1: y0 + 20.0 };
+        let q = |x0: f32, y0: f32| Quad {
+            x0,
+            y0,
+            x1: x0 + 50.0,
+            y1: y0 + 20.0,
+        };
         // second row listed first, and a row's boxes out of order
         let boxes = [q(10.0, 100.0), q(200.0, 3.0), q(10.0, 0.0), q(100.0, 100.0)];
         assert_eq!(order_rows(&boxes), vec![vec![2, 1], vec![0, 3]]);
@@ -450,7 +523,10 @@ mod tests {
     fn detector_size_is_multiple_of_32() {
         for (w, h) in [(300, 100), (2560, 1440), (5000, 3000), (1, 1)] {
             let (dw, dh) = det_size(w, h);
-            assert!(dw % 32 == 0 && dh % 32 == 0 && dw > 0 && dh > 0, "{w}x{h} -> {dw}x{dh}");
+            assert!(
+                dw % 32 == 0 && dh % 32 == 0 && dw > 0 && dh > 0,
+                "{w}x{h} -> {dw}x{dh}"
+            );
             assert!(dw.max(dh) <= 2560 + 32);
         }
         assert_eq!(det_size(2560, 1440), (2560, 1440));
@@ -458,12 +534,25 @@ mod tests {
 
     #[test]
     fn tensor_is_normalized_planar() {
-        let img = Image { width: 2, height: 2, data: [10u8, 20, 30, 255].repeat(4) };
-        let full = Quad { x0: 0.0, y0: 0.0, x1: 2.0, y1: 2.0 };
+        let img = Image {
+            width: 2,
+            height: 2,
+            data: [10u8, 20, 30, 255].repeat(4),
+        };
+        let full = Quad {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 2.0,
+            y1: 2.0,
+        };
         let t = to_tensor(&img, full, 2, 2, [0.0; 3], [1.0; 3]);
         assert_eq!(t.shape(), &[1, 3, 2, 2]);
         let d = t.to_vec();
-        assert!((d[0] - 10.0 / 255.0).abs() < 1e-5 && (d[4] - 20.0 / 255.0).abs() < 1e-5 && (d[8] - 30.0 / 255.0).abs() < 1e-5);
+        assert!(
+            (d[0] - 10.0 / 255.0).abs() < 1e-5
+                && (d[4] - 20.0 / 255.0).abs() < 1e-5
+                && (d[8] - 30.0 / 255.0).abs() < 1e-5
+        );
     }
 
     /// Run the engine on an 8-bit PNG:
@@ -471,8 +560,11 @@ mod tests {
     #[test]
     #[ignore]
     fn ocr_file() {
-        let Ok(path) = std::env::var("NOSHOT_OCR_IN") else { return };
-        let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
+        let Ok(path) = std::env::var("NOSHOT_OCR_IN") else {
+            return;
+        };
+        let decoder =
+            png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
         let mut reader = decoder.read_info().unwrap();
         let mut buf = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut buf).unwrap();
@@ -480,7 +572,11 @@ mod tests {
         let mut img = Image::new(info.width, info.height);
         for (i, px) in img.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let s = &buf[i * ch..];
-            let (r, g, b) = if ch >= 3 { (s[0], s[1], s[2]) } else { (s[0], s[0], s[0]) };
+            let (r, g, b) = if ch >= 3 {
+                (s[0], s[1], s[2])
+            } else {
+                (s[0], s[0], s[0])
+            };
             *px = [b, g, r, 255];
         }
         let t = std::time::Instant::now();

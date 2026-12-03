@@ -71,13 +71,17 @@ impl Clock {
 
 /// The clock; a missing or unreadable file means nothing paused, no auto-stop.
 pub fn read(path: &Path) -> Clock {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 /// Write atomically: the timer polls this file.
 pub fn write(path: &Path, clock: &Clock) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string(clock)?).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::write(&tmp, serde_json::to_string(clock)?)
+        .with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).context("replacing the clock file")
 }
 
@@ -91,7 +95,13 @@ pub enum Timer {
 
 /// What the auto-stop timer does next. `state` is the live recording (if any),
 /// `pid`/`start` identify the one the timer was started for.
-pub fn timer_decision(state: Option<&State>, clock: &Clock, pid: u32, start: u64, now: f64) -> Timer {
+pub fn timer_decision(
+    state: Option<&State>,
+    clock: &Clock,
+    pid: u32,
+    start: u64,
+    now: f64,
+) -> Timer {
     if !super::same_recording(state, pid, start) {
         return Timer::GiveUp;
     }
@@ -153,19 +163,42 @@ mod tests {
         let p = dir.join("noshot-record.json");
         // no file: zero paused time, no auto-stop
         assert_eq!(read(&p), Clock::default());
-        let audio = Audio { live: true, sink_module: 5, mic_module: 6, desktop_module: 7, mic: true, desktop: false };
-        let c = Clock { paused_total: 2.5, paused_since: Some(1003.25), stop_after: Some(4.0), audio: Some(audio) };
+        let audio = Audio {
+            live: true,
+            sink_module: 5,
+            mic_module: 6,
+            desktop_module: 7,
+            mic: true,
+            desktop: false,
+        };
+        let c = Clock {
+            paused_total: 2.5,
+            paused_since: Some(1003.25),
+            stop_after: Some(4.0),
+            audio: Some(audio),
+        };
         write(&p, &c).unwrap();
         assert_eq!(read(&p), c);
         assert!(!dir.join("noshot-record.json.tmp").exists());
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["paused_total"], 2.5);
         assert_eq!(v["stop_after"], 4.0);
         assert_eq!(v["audio"]["mic_module"], 6);
         assert_eq!(v["audio"]["desktop"], false);
         // null and absent fields
-        std::fs::write(&p, r#"{"paused_total":1,"paused_since":null,"stop_after":null}"#).unwrap();
-        assert_eq!(read(&p), Clock { paused_total: 1.0, ..Clock::default() });
+        std::fs::write(
+            &p,
+            r#"{"paused_total":1,"paused_since":null,"stop_after":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read(&p),
+            Clock {
+                paused_total: 1.0,
+                ..Clock::default()
+            }
+        );
         std::fs::write(&p, "{}").unwrap();
         assert_eq!(read(&p), Clock::default());
         std::fs::write(&p, "garbage").unwrap();
@@ -176,7 +209,10 @@ mod tests {
     #[test]
     fn timer_decisions() {
         let s = state();
-        let mut c = Clock { stop_after: Some(4.0), ..Clock::default() };
+        let mut c = Clock {
+            stop_after: Some(4.0),
+            ..Clock::default()
+        };
         assert_eq!(timer_decision(Some(&s), &c, 7, 1000, 1002.0), Timer::Wait);
         assert_eq!(timer_decision(Some(&s), &c, 7, 1000, 1004.0), Timer::Stop);
         // paused: the clock stands still, however long the wall clock runs
@@ -191,9 +227,27 @@ mod tests {
         c.stop_after = None;
         assert_eq!(timer_decision(Some(&s), &c, 7, 1000, 1104.0), Timer::GiveUp);
         // the recording is gone, or another one took its place
-        let c = Clock { stop_after: Some(1.0), ..Clock::default() };
+        let c = Clock {
+            stop_after: Some(1.0),
+            ..Clock::default()
+        };
         assert_eq!(timer_decision(None, &c, 7, 1000, 2000.0), Timer::GiveUp);
-        assert_eq!(timer_decision(Some(&State { start: 1500, ..s.clone() }), &c, 7, 1000, 2000.0), Timer::GiveUp);
-        assert_eq!(timer_decision(Some(&State { pid: 8, ..s }), &c, 7, 1000, 2000.0), Timer::GiveUp);
+        assert_eq!(
+            timer_decision(
+                Some(&State {
+                    start: 1500,
+                    ..s.clone()
+                }),
+                &c,
+                7,
+                1000,
+                2000.0
+            ),
+            Timer::GiveUp
+        );
+        assert_eq!(
+            timer_decision(Some(&State { pid: 8, ..s }), &c, 7, 1000, 2000.0),
+            Timer::GiveUp
+        );
     }
 }

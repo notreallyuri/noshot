@@ -72,8 +72,16 @@ pub enum Handle {
 }
 
 impl Handle {
-    pub const ALL: [Handle; 8] =
-        [Handle::NW, Handle::N, Handle::NE, Handle::E, Handle::SE, Handle::S, Handle::SW, Handle::W];
+    pub const ALL: [Handle; 8] = [
+        Handle::NW,
+        Handle::N,
+        Handle::NE,
+        Handle::E,
+        Handle::SE,
+        Handle::S,
+        Handle::SW,
+        Handle::W,
+    ];
 
     pub fn point(self, r: Rect) -> (f64, f64) {
         let (l, t, rt, b) = (r.x as f64, r.y as f64, r.right() as f64, r.bottom() as f64);
@@ -169,7 +177,12 @@ impl RectF {
     fn outer(&self) -> Rect {
         let x = self.x.floor() as i32;
         let y = self.y.floor() as i32;
-        Rect::new(x, y, (self.x + self.w).ceil() as i32 - x, (self.y + self.h).ceil() as i32 - y)
+        Rect::new(
+            x,
+            y,
+            (self.x + self.w).ceil() as i32 - x,
+            (self.y + self.h).ceil() as i32 - y,
+        )
     }
 }
 
@@ -268,7 +281,12 @@ impl Layout {
         let pad = (HANDLE_R + 3.0).ceil() as i32;
         let mut parts = Vec::new();
         if let Some(s) = self.sel {
-            parts.push(Rect::new(s.x - pad, s.y - pad, s.w + 2 * pad, s.h + 2 * pad));
+            parts.push(Rect::new(
+                s.x - pad,
+                s.y - pad,
+                s.w + 2 * pad,
+                s.h + 2 * pad,
+            ));
         }
         if let Some((r, _)) = &self.label {
             parts.push(r.outer());
@@ -290,9 +308,18 @@ impl Layout {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Drag {
     None,
-    New { anchor: (f64, f64) },
-    Move { start: (f64, f64), orig: Rect },
-    Resize { handle: Handle, start: (f64, f64), orig: Rect },
+    New {
+        anchor: (f64, f64),
+    },
+    Move {
+        start: (f64, f64),
+        orig: Rect,
+    },
+    Resize {
+        handle: Handle,
+        start: (f64, f64),
+        orig: Rect,
+    },
     Button(usize),
     /// pressed on toolbar item `n`
     Item(usize),
@@ -344,8 +371,15 @@ fn text_width(font: Option<&Font>, s: &str) -> f64 {
 impl Editor {
     /// `windows` are the rectangles a click snaps to, topmost first.
     pub fn new(monitors: Vec<Monitor>, windows: Vec<Rect>, instant: bool) -> Self {
-        let desktop = monitors.iter().map(|m| m.rect).reduce(|a, b| a.union(&b)).unwrap_or(Rect::new(0, 0, 0, 0));
-        let windows = windows.iter().filter_map(|w| w.intersect(&desktop)).collect();
+        let desktop = monitors
+            .iter()
+            .map(|m| m.rect)
+            .reduce(|a, b| a.union(&b))
+            .unwrap_or(Rect::new(0, 0, 0, 0));
+        let windows = windows
+            .iter()
+            .filter_map(|w| w.intersect(&desktop))
+            .collect();
         Self {
             monitors,
             desktop,
@@ -380,9 +414,16 @@ impl Editor {
             let dx = (r.x as f64 - x).max(0.0).max(x - r.right() as f64);
             let dy = (r.y as f64 - y).max(0.0).max(y - r.bottom() as f64);
             // the far edges are exclusive: a point on one belongs to the next monitor
-            if r.contains(x, y) { -1.0 } else { dx * dx + dy * dy }
+            if r.contains(x, y) {
+                -1.0
+            } else {
+                dx * dx + dy * dy
+            }
         };
-        self.monitors.iter().min_by(|a, b| dist(a).total_cmp(&dist(b))).expect("at least one monitor")
+        self.monitors
+            .iter()
+            .min_by(|a, b| dist(a).total_cmp(&dist(b)))
+            .expect("at least one monitor")
     }
 
     fn window_at(&self, (x, y): (f64, f64)) -> Option<Rect> {
@@ -410,7 +451,10 @@ impl Editor {
             .filter(|m| m.rect.intersect(&sel).is_some())
             .map(|m| m.scale)
             .fold(1.0_f64, f64::max);
-        ((sel.w as f64 * scale).round() as i64, (sel.h as f64 * scale).round() as i64)
+        (
+            (sel.w as f64 * scale).round() as i64,
+            (sel.h as f64 * scale).round() as i64,
+        )
     }
 
     pub fn layout(&self, font: Option<&Font>) -> Layout {
@@ -429,14 +473,23 @@ impl Editor {
             };
         };
         let preview = candidate.is_some();
-        let (l, t, r, b) = (sel.x as f64, sel.y as f64, sel.right() as f64, sel.bottom() as f64);
+        let (l, t, r, b) = (
+            sel.x as f64,
+            sel.y as f64,
+            sel.right() as f64,
+            sel.bottom() as f64,
+        );
         let cx = (l + r) / 2.0;
         let idle = !preview && matches!(self.drag, Drag::None | Drag::Button(_) | Drag::Item(_));
 
         // the action bar: below, else above, else inside along the bottom
         let bar = idle.then(|| {
-            let widths: Vec<f64> = BUTTONS.iter().map(|(s, _)| text_width(font, s) + 2.0 * BUTTON_PAD_X).collect();
-            let w = widths.iter().sum::<f64>() + BUTTON_GAP * (widths.len() - 1) as f64 + 2.0 * BAR_PAD;
+            let widths: Vec<f64> = BUTTONS
+                .iter()
+                .map(|(s, _)| text_width(font, s) + 2.0 * BUTTON_PAD_X)
+                .collect();
+            let w =
+                widths.iter().sum::<f64>() + BUTTON_GAP * (widths.len() - 1) as f64 + 2.0 * BAR_PAD;
 
             let below = self.monitor_near((cx, b - 1.0)).rect;
             let above = self.monitor_near((cx, t)).rect;
@@ -445,17 +498,27 @@ impl Editor {
             } else if t - GAP - BAR_H >= above.y as f64 + MARGIN {
                 t - GAP - BAR_H
             } else {
-                (b - GAP - BAR_H).clamp(below.y as f64 + MARGIN, below.bottom() as f64 - MARGIN - BAR_H)
+                (b - GAP - BAR_H).clamp(
+                    below.y as f64 + MARGIN,
+                    below.bottom() as f64 - MARGIN - BAR_H,
+                )
             };
             let mon = if y >= t { below } else { above };
-            let x = (r - w).min(mon.right() as f64 - MARGIN - w).max(mon.x as f64 + MARGIN);
+            let x = (r - w)
+                .min(mon.right() as f64 - MARGIN - w)
+                .max(mon.x as f64 + MARGIN);
 
             let bar = RectF { x, y, w, h: BAR_H };
             let mut bx = x + BAR_PAD;
             let buttons = widths
                 .iter()
                 .map(|&bw| {
-                    let rect = RectF { x: bx, y: y + BAR_PAD, w: bw, h: BUTTON_H };
+                    let rect = RectF {
+                        x: bx,
+                        y: y + BAR_PAD,
+                        w: bw,
+                        h: BUTTON_H,
+                    };
                     bx += bw + BUTTON_GAP;
                     rect
                 })
@@ -468,18 +531,29 @@ impl Editor {
         let text = format!("{pw} × {ph}");
         let w = text_width(font, &text) + 2.0 * LABEL_PAD_X;
         let mon = self.monitor_near((l, t)).rect;
-        let x = l.min(mon.right() as f64 - MARGIN - w).max(mon.x as f64 + MARGIN);
-        let mut label = RectF { x, y: t - GAP - LABEL_H, w, h: LABEL_H };
+        let x = l
+            .min(mon.right() as f64 - MARGIN - w)
+            .max(mon.x as f64 + MARGIN);
+        let mut label = RectF {
+            x,
+            y: t - GAP - LABEL_H,
+            w,
+            h: LABEL_H,
+        };
         let collides = bar.as_ref().is_some_and(|(b, _)| b.overlaps(&label));
         // the toolbar is a little taller than the label and centred on it
         let overhang = (TOOL_SIZE + 2.0 * TOOL_PAD - LABEL_H) / 2.0;
         if label.y - overhang < mon.y as f64 + MARGIN || collides {
-            label.x = (l + GAP).min(mon.right() as f64 - MARGIN - w).max(mon.x as f64 + MARGIN);
+            label.x = (l + GAP)
+                .min(mon.right() as f64 - MARGIN - w)
+                .max(mon.x as f64 + MARGIN);
             label.y = t.max(mon.y as f64) + GAP;
         }
 
         let hover = match (self.drag, self.pointer) {
-            (Drag::None, Some(p)) => bar.as_ref().and_then(|(_, bs)| bs.iter().position(|b| b.contains(p))),
+            (Drag::None, Some(p)) => bar
+                .as_ref()
+                .and_then(|(_, bs)| bs.iter().position(|b| b.contains(p))),
             _ => None,
         };
         let pressed = match self.drag {
@@ -493,13 +567,19 @@ impl Editor {
             let gaps = Item::ROW.iter().filter(|i| i.is_none()).count() as f64;
             let w = (slots - gaps) * TOOL_SIZE + gaps * TOOL_GROUP_GAP + 2.0 * TOOL_PAD;
             let h = TOOL_SIZE + 2.0 * TOOL_PAD;
-            let x = (label.x + label.w + 4.0).min(mon.right() as f64 - MARGIN - w).max(mon.x as f64 + MARGIN);
+            let x = (label.x + label.w + 4.0)
+                .min(mon.right() as f64 - MARGIN - w)
+                .max(mon.x as f64 + MARGIN);
             let mut y = label.y + (LABEL_H - h) / 2.0;
             // on a narrow selection it can run into the action bar: go past the bar
             if let Some((bar, _)) = &bar
                 && bar.overlaps(&RectF { x, y, w, h })
             {
-                y = if bar.y - 4.0 - h >= mon.y as f64 + MARGIN { bar.y - 4.0 - h } else { bar.y + bar.h + 4.0 };
+                y = if bar.y - 4.0 - h >= mon.y as f64 + MARGIN {
+                    bar.y - 4.0 - h
+                } else {
+                    bar.y + bar.h + 4.0
+                };
             }
             let mut ix = x + TOOL_PAD;
             let items: Vec<(RectF, Item)> = Item::ROW
@@ -510,7 +590,12 @@ impl Editor {
                         None
                     }
                     Some(item) => {
-                        let r = RectF { x: ix, y: y + TOOL_PAD, w: TOOL_SIZE, h: TOOL_SIZE };
+                        let r = RectF {
+                            x: ix,
+                            y: y + TOOL_PAD,
+                            w: TOOL_SIZE,
+                            h: TOOL_SIZE,
+                        };
                         ix += TOOL_SIZE;
                         Some((r, *item))
                     }
@@ -527,10 +612,24 @@ impl Editor {
                 let (r, item) = items[i];
                 let text = item.tip();
                 let tw = text_width(font, &text) + 2.0 * LABEL_PAD_X;
-                let tx = (r.x + r.w / 2.0 - tw / 2.0).min(mon.right() as f64 - MARGIN - tw).max(mon.x as f64 + MARGIN);
+                let tx = (r.x + r.w / 2.0 - tw / 2.0)
+                    .min(mon.right() as f64 - MARGIN - tw)
+                    .max(mon.x as f64 + MARGIN);
                 let above = y - 4.0 - LABEL_H;
-                let ty = if above >= mon.y as f64 + MARGIN { above } else { y + h + 4.0 };
-                (RectF { x: tx, y: ty, w: tw, h: LABEL_H }, text)
+                let ty = if above >= mon.y as f64 + MARGIN {
+                    above
+                } else {
+                    y + h + 4.0
+                };
+                (
+                    RectF {
+                        x: tx,
+                        y: ty,
+                        w: tw,
+                        h: LABEL_H,
+                    },
+                    text,
+                )
             });
             Toolbar {
                 rect,
@@ -562,7 +661,9 @@ impl Editor {
     }
 
     fn hit(&self, p: (f64, f64), font: Option<&Font>) -> Hit {
-        let Some(sel) = self.sel else { return Hit::Outside };
+        let Some(sel) = self.sel else {
+            return Hit::Outside;
+        };
         let layout = self.layout(font);
         if let Some((_, buttons)) = &layout.bar
             && let Some(i) = buttons.iter().position(|b| b.contains(p))
@@ -588,7 +689,12 @@ impl Editor {
                 return Hit::Handle(h);
             }
         }
-        let (l, t, r, b) = (sel.x as f64, sel.y as f64, sel.right() as f64, sel.bottom() as f64);
+        let (l, t, r, b) = (
+            sel.x as f64,
+            sel.y as f64,
+            sel.right() as f64,
+            sel.bottom() as f64,
+        );
         let within_x = p.0 >= l && p.0 <= r;
         let within_y = p.1 >= t && p.1 <= b;
         let edge = HANDLE_HIT * 0.6;
@@ -604,7 +710,11 @@ impl Editor {
         if within_y && (p.0 - r).abs() <= edge {
             return Hit::Handle(Handle::E);
         }
-        if sel.contains(p.0, p.1) { Hit::Inside } else { Hit::Outside }
+        if sel.contains(p.0, p.1) {
+            Hit::Inside
+        } else {
+            Hit::Outside
+        }
     }
 
     pub fn cursor(&self, font: Option<&Font>) -> Cursor {
@@ -637,7 +747,11 @@ impl Editor {
             Hit::Button(i) => self.drag = Drag::Button(i),
             Hit::Item(i) => self.drag = Drag::Item(i),
             Hit::Handle(handle) => {
-                self.drag = Drag::Resize { handle, start: p, orig: self.sel.expect("a handle implies a selection") }
+                self.drag = Drag::Resize {
+                    handle,
+                    start: p,
+                    orig: self.sel.expect("a handle implies a selection"),
+                }
             }
             // with a tool active a press inside draws, and so does one outside
             // (the stroke is simply clipped to the selection); a new selection
@@ -648,12 +762,18 @@ impl Editor {
                 self.drag = Drag::Draw;
             }
             Hit::Inside => {
-                if self.last_press.is_some_and(|t| time.wrapping_sub(t) <= DOUBLE_CLICK_MS) {
+                if self
+                    .last_press
+                    .is_some_and(|t| time.wrapping_sub(t) <= DOUBLE_CLICK_MS)
+                {
                     self.finish(Action::Default);
                     return;
                 }
                 self.last_press = Some(time);
-                self.drag = Drag::Move { start: p, orig: self.sel.expect("inside implies a selection") };
+                self.drag = Drag::Move {
+                    start: p,
+                    orig: self.sel.expect("inside implies a selection"),
+                };
             }
             Hit::Outside => {
                 self.last_press = None;
@@ -673,9 +793,14 @@ impl Editor {
             Drag::Move { start, orig } => {
                 let dx = (p.0 - start.0).round() as i32;
                 let dy = (p.1 - start.1).round() as i32;
-                self.sel = Some(self.keep_on_desktop(Rect::new(orig.x + dx, orig.y + dy, orig.w, orig.h)));
+                self.sel =
+                    Some(self.keep_on_desktop(Rect::new(orig.x + dx, orig.y + dy, orig.w, orig.h)));
             }
-            Drag::Resize { handle, start, orig } => {
+            Drag::Resize {
+                handle,
+                start,
+                orig,
+            } => {
                 let dx = (p.0 - start.0).round() as i32;
                 let dy = (p.1 - start.1).round() as i32;
                 let (ml, mr, mt, mb) = handle.edges();
@@ -709,9 +834,12 @@ impl Editor {
                 let r = Rect::from_corners(anchor, p);
                 if r.w as f64 <= CLICK_SLOP && r.h as f64 <= CLICK_SLOP {
                     // a click: the window under it, else the whole monitor
-                    self.sel = self
-                        .window_at(anchor)
-                        .or_else(|| self.monitors.iter().find(|m| m.rect.contains(anchor.0, anchor.1)).map(|m| m.rect));
+                    self.sel = self.window_at(anchor).or_else(|| {
+                        self.monitors
+                            .iter()
+                            .find(|m| m.rect.contains(anchor.0, anchor.1))
+                            .map(|m| m.rect)
+                    });
                 } else {
                     self.sel = Some(r);
                 }
@@ -731,7 +859,10 @@ impl Editor {
                 }
             }
             Drag::Item(i) => {
-                let item = self.layout(font).tools.and_then(|tb| tb.items.get(i).copied());
+                let item = self
+                    .layout(font)
+                    .tools
+                    .and_then(|tb| tb.items.get(i).copied());
                 if let Some((_, item)) = item
                     && self.hit(p, font) == Hit::Item(i)
                 {
@@ -848,8 +979,14 @@ mod tests {
         // a 1440p monitor with a 1080p one to its right, like DP-1 and DP-2
         Editor::new(
             vec![
-                Monitor { rect: Rect::new(0, 0, 2560, 1440), scale: 1.0 },
-                Monitor { rect: Rect::new(2560, 180, 1920, 1080), scale: 1.0 },
+                Monitor {
+                    rect: Rect::new(0, 0, 2560, 1440),
+                    scale: 1.0,
+                },
+                Monitor {
+                    rect: Rect::new(2560, 180, 1920, 1080),
+                    scale: 1.0,
+                },
             ],
             Vec::new(),
             false,
@@ -869,7 +1006,10 @@ mod tests {
         assert_eq!(e.sel, Some(Rect::new(100, 100, 200, 100)));
         assert_eq!(e.outcome, Outcome::Pending);
         e.key(Key::Enter, Mods::default());
-        assert_eq!(e.outcome, Outcome::Done(Rect::new(100, 100, 200, 100), Action::Default));
+        assert_eq!(
+            e.outcome,
+            Outcome::Done(Rect::new(100, 100, 200, 100), Action::Default)
+        );
     }
 
     #[test]
@@ -956,7 +1096,10 @@ mod tests {
         e.press(p, 5000, None);
         assert_eq!(e.outcome, Outcome::Pending);
         e.release(p, None);
-        assert_eq!(e.outcome, Outcome::Done(Rect::new(100, 100, 200, 100), Action::Save));
+        assert_eq!(
+            e.outcome,
+            Outcome::Done(Rect::new(100, 100, 200, 100), Action::Save)
+        );
     }
 
     #[test]
@@ -969,12 +1112,18 @@ mod tests {
         let p = (b.x + 5.0, b.y + 5.0);
         e.press(p, 5000, None);
         e.release(p, None);
-        assert_eq!(e.outcome, Outcome::Done(Rect::new(100, 100, 200, 100), Action::Search));
+        assert_eq!(
+            e.outcome,
+            Outcome::Done(Rect::new(100, 100, 200, 100), Action::Search)
+        );
 
         let mut e = editor();
         drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
         e.key(Key::Search, Mods::default());
-        assert_eq!(e.outcome, Outcome::Done(Rect::new(100, 100, 200, 100), Action::Search));
+        assert_eq!(
+            e.outcome,
+            Outcome::Done(Rect::new(100, 100, 200, 100), Action::Search)
+        );
     }
 
     #[test]
@@ -987,12 +1136,18 @@ mod tests {
         let p = (b.x + 5.0, b.y + 5.0);
         e.press(p, 5000, None);
         e.release(p, None);
-        assert_eq!(e.outcome, Outcome::Done(Rect::new(100, 100, 200, 100), Action::Text));
+        assert_eq!(
+            e.outcome,
+            Outcome::Done(Rect::new(100, 100, 200, 100), Action::Text)
+        );
 
         let mut e = editor();
         drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
         e.key(Key::Text, Mods::default());
-        assert_eq!(e.outcome, Outcome::Done(Rect::new(100, 100, 200, 100), Action::Text));
+        assert_eq!(
+            e.outcome,
+            Outcome::Done(Rect::new(100, 100, 200, 100), Action::Text)
+        );
     }
 
     #[test]
@@ -1000,9 +1155,21 @@ mod tests {
         let mut e = editor();
         drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
         e.key(Key::Right, Mods::default());
-        e.key(Key::Down, Mods { ctrl: true, shift: false });
+        e.key(
+            Key::Down,
+            Mods {
+                ctrl: true,
+                shift: false,
+            },
+        );
         assert_eq!(e.sel, Some(Rect::new(101, 110, 200, 100)));
-        e.key(Key::Left, Mods { shift: true, ctrl: false });
+        e.key(
+            Key::Left,
+            Mods {
+                shift: true,
+                ctrl: false,
+            },
+        );
         assert_eq!(e.sel, Some(Rect::new(101, 110, 199, 100)));
     }
 
@@ -1010,7 +1177,10 @@ mod tests {
     fn only_arrows_repeat() {
         let mut e = editor();
         drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
-        let shift = Mods { shift: true, ctrl: false };
+        let shift = Mods {
+            shift: true,
+            ctrl: false,
+        };
         e.repeat_key(Key::Right, Mods::default());
         e.repeat_key(Key::Right, shift);
         assert_eq!(e.sel, Some(Rect::new(101, 100, 201, 100)));
@@ -1033,8 +1203,8 @@ mod tests {
     fn with_windows() -> Editor {
         let mut e = editor();
         e.windows = vec![
-            Rect::new(500, 500, 400, 300),  // floating, on top
-            Rect::new(10, 40, 1200, 1380),  // tiled, under it
+            Rect::new(500, 500, 400, 300), // floating, on top
+            Rect::new(10, 40, 1200, 1380), // tiled, under it
         ];
         e
     }
@@ -1049,7 +1219,20 @@ mod tests {
         e.motion((100.0, 100.0));
         assert_eq!(e.layout(None).sel, Some(Rect::new(10, 40, 1200, 1380)));
         e.motion((2000.0, 100.0)); // no window there
-        assert_eq!(e.layout(None), Layout { sel: None, handles: false, label: None, bar: None, hover: None, pressed: None, tools: None, strokes: e.strokes.clone(), live: None });
+        assert_eq!(
+            e.layout(None),
+            Layout {
+                sel: None,
+                handles: false,
+                label: None,
+                bar: None,
+                hover: None,
+                pressed: None,
+                tools: None,
+                strokes: e.strokes.clone(),
+                live: None
+            }
+        );
     }
 
     #[test]
@@ -1075,7 +1258,10 @@ mod tests {
         let mut e = with_windows();
         e.instant = true;
         drag(&mut e, (600.0, 600.0), (600.0, 600.0), 0);
-        assert_eq!(e.outcome, Outcome::Done(Rect::new(500, 500, 400, 300), Action::Default));
+        assert_eq!(
+            e.outcome,
+            Outcome::Done(Rect::new(500, 500, 400, 300), Action::Default)
+        );
     }
 
     fn no_mods() -> Mods {
@@ -1109,7 +1295,10 @@ mod tests {
         e.motion((300.0, 200.0));
         assert_eq!(e.tool, None);
         e.release((300.0, 200.0), None);
-        assert_eq!((e.tool, e.sel), (Some(Tool::Pen), Some(Rect::new(100, 100, 200, 100))));
+        assert_eq!(
+            (e.tool, e.sel),
+            (Some(Tool::Pen), Some(Rect::new(100, 100, 200, 100)))
+        );
         // the next drag draws
         drag(&mut e, (150.0, 120.0), (250.0, 180.0), 1000);
         assert_eq!(e.strokes.len(), 1);
@@ -1128,12 +1317,18 @@ mod tests {
     fn start_tool_activates_on_a_click_selection() {
         let mut e = editor().with_start_tool(Some(Tool::Arrow));
         drag(&mut e, (3000.0, 500.0), (3001.0, 500.0), 0);
-        assert_eq!((e.tool, e.sel), (Some(Tool::Arrow), Some(Rect::new(2560, 180, 1920, 1080))));
+        assert_eq!(
+            (e.tool, e.sel),
+            (Some(Tool::Arrow), Some(Rect::new(2560, 180, 1920, 1080)))
+        );
         // a click on a window
         let mut e = editor().with_start_tool(Some(Tool::Rect));
         e.windows = vec![Rect::new(100, 100, 400, 300)];
         drag(&mut e, (200.0, 200.0), (200.0, 200.0), 0);
-        assert_eq!((e.tool, e.sel), (Some(Tool::Rect), Some(Rect::new(100, 100, 400, 300))));
+        assert_eq!(
+            (e.tool, e.sel),
+            (Some(Tool::Rect), Some(Rect::new(100, 100, 400, 300)))
+        );
     }
 
     #[test]
@@ -1213,7 +1408,10 @@ mod tests {
         assert!(e.layout(None).tools.is_none()); // no selection
         drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
         let tb = e.layout(None).tools.unwrap();
-        assert_eq!((tb.tool, tb.color, tb.can_undo, tb.can_redo), (None, 0, false, false));
+        assert_eq!(
+            (tb.tool, tb.color, tb.can_undo, tb.can_redo),
+            (None, 0, false, false)
+        );
         e.key(Key::Tool(Tool::Marker), no_mods());
         e.key(Key::Color(2), no_mods());
         let l = e.layout(None);
@@ -1312,7 +1510,10 @@ mod tests {
         e.motion(item_center(&e, Item::Color(0)));
         assert_eq!(e.layout(None).tools.unwrap().tip.unwrap().1, "Red   1");
         e.motion(item_center(&e, Item::Undo));
-        assert_eq!(e.layout(None).tools.unwrap().tip.unwrap().1, "Undo   Ctrl+Z");
+        assert_eq!(
+            e.layout(None).tools.unwrap().tip.unwrap().1,
+            "Undo   Ctrl+Z"
+        );
         e.motion((10.0, 10.0));
         assert!(e.layout(None).tools.unwrap().tip.is_none());
     }
@@ -1322,10 +1523,18 @@ mod tests {
         let tb = l.tools.unwrap();
         let (bar, _) = l.bar.unwrap();
         let on = |r: &RectF| {
-            r.x >= mon.x as f64 && r.y >= mon.y as f64 && r.x + r.w <= mon.right() as f64 && r.y + r.h <= mon.bottom() as f64
+            r.x >= mon.x as f64
+                && r.y >= mon.y as f64
+                && r.x + r.w <= mon.right() as f64
+                && r.y + r.h <= mon.bottom() as f64
         };
         assert!(on(&tb.rect), "toolbar {:?} off {:?}", tb.rect, mon);
-        assert!(!tb.rect.overlaps(&bar), "toolbar {:?} overlaps bar {:?}", tb.rect, bar);
+        assert!(
+            !tb.rect.overlaps(&bar),
+            "toolbar {:?} overlaps bar {:?}",
+            tb.rect,
+            bar
+        );
         for (r, _) in &tb.items {
             assert!(tb.rect.contains((r.x + 1.0, r.y + 1.0)));
         }

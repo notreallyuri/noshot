@@ -43,7 +43,10 @@ fn quad(a: P, c: P, b: P, out: &mut Vec<P>) {
     for i in 1..=8 {
         let t = i as f32 / 8.0;
         let u = 1.0 - t;
-        out.push((u * u * a.0 + 2.0 * u * t * c.0 + t * t * b.0, u * u * a.1 + 2.0 * u * t * c.1 + t * t * b.1));
+        out.push((
+            u * u * a.0 + 2.0 * u * t * c.0 + t * t * b.0,
+            u * u * a.1 + 2.0 * u * t * c.1 + t * t * b.1,
+        ));
     }
 }
 
@@ -51,12 +54,28 @@ fn quad(a: P, c: P, b: P, out: &mut Vec<P>) {
 fn strokes(icon: Icon) -> Vec<Vec<P>> {
     match icon {
         Icon::Speaker => vec![
-            vec![(11.0, 5.0), (6.0, 9.0), (2.0, 9.0), (2.0, 15.0), (6.0, 15.0), (11.0, 19.0), (11.0, 5.0)],
+            vec![
+                (11.0, 5.0),
+                (6.0, 9.0),
+                (2.0, 9.0),
+                (2.0, 15.0),
+                (6.0, 15.0),
+                (11.0, 19.0),
+                (11.0, 5.0),
+            ],
             arc(12.0, 12.0, 5.0, -45.0, 45.0),
             arc(12.0, 12.0, 10.0, -45.0, 45.0),
         ],
         Icon::SpeakerOff => vec![
-            vec![(11.0, 5.0), (6.0, 9.0), (2.0, 9.0), (2.0, 15.0), (6.0, 15.0), (11.0, 19.0), (11.0, 5.0)],
+            vec![
+                (11.0, 5.0),
+                (6.0, 9.0),
+                (2.0, 9.0),
+                (2.0, 15.0),
+                (6.0, 15.0),
+                (11.0, 19.0),
+                (11.0, 5.0),
+            ],
             vec![(22.0, 9.0), (16.0, 15.0)],
             vec![(16.0, 9.0), (22.0, 15.0)],
         ],
@@ -76,13 +95,23 @@ fn strokes(icon: Icon) -> Vec<Vec<P>> {
             cradle.push((5.0, 10.0));
             vec![cap, cradle, vec![(12.0, 19.0), (12.0, 22.0)]]
         }
-        Icon::Pointer => vec![vec![(4.4, 4.4), (20.2, 10.8), (14.0, 12.4), (12.4, 18.6), (11.6, 20.0), (4.4, 4.4)]],
+        Icon::Pointer => vec![vec![
+            (4.4, 4.4),
+            (20.2, 10.8),
+            (14.0, 12.4),
+            (12.4, 18.6),
+            (11.6, 20.0),
+            (4.4, 4.4),
+        ]],
         Icon::Timer => vec![
             vec![(10.0, 2.0), (14.0, 2.0)],
             vec![(12.0, 14.0), (15.0, 11.0)],
             arc(12.0, 14.0, 8.0, 0.0, 360.0),
         ],
-        Icon::Gauge => vec![vec![(12.0, 14.0), (16.0, 10.0)], arc(12.0, 14.0, 10.0, 150.0, 390.0)],
+        Icon::Gauge => vec![
+            vec![(12.0, 14.0), (16.0, 10.0)],
+            arc(12.0, 14.0, 10.0, 150.0, 390.0),
+        ],
         Icon::Sparkle => {
             let (t, r, b, l) = ((12.0, 2.3), (21.7, 12.0), (12.0, 21.7), (2.3, 12.0));
             let mut v = vec![t];
@@ -92,7 +121,10 @@ fn strokes(icon: Icon) -> Vec<Vec<P>> {
             quad(l, (9.6, 9.6), t, &mut v);
             vec![v]
         }
-        Icon::X => vec![vec![(18.0, 6.0), (6.0, 18.0)], vec![(6.0, 6.0), (18.0, 18.0)]],
+        Icon::X => vec![
+            vec![(18.0, 6.0), (6.0, 18.0)],
+            vec![(6.0, 6.0), (18.0, 18.0)],
+        ],
         Icon::ChevronDown => vec![vec![(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]],
         Icon::Check => vec![vec![(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]],
         Icon::Enter => {
@@ -141,11 +173,19 @@ mod tests {
         ] {
             for s in strokes(icon) {
                 for p in s {
-                    assert!((-0.01..=24.01).contains(&p.0) && (-0.01..=24.01).contains(&p.1), "{icon:?} {p:?}");
+                    assert!(
+                        (-0.01..=24.01).contains(&p.0) && (-0.01..=24.01).contains(&p.1),
+                        "{icon:?} {p:?}"
+                    );
                 }
             }
             let mut data = vec![0u8; 32 * 32 * 4];
-            let mut c = Canvas { data: &mut data, width: 32, height: 32, translucent: true };
+            let mut c = Canvas {
+                data: &mut data,
+                width: 32,
+                height: 32,
+                translucent: true,
+            };
             paint(&mut c, icon, 16.0, 16.0, 20.0, Color::WHITE);
             assert!(data.iter().any(|&b| b > 0), "{icon:?} painted nothing");
         }

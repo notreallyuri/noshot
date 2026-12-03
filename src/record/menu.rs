@@ -108,7 +108,14 @@ pub enum Field {
 }
 
 impl Field {
-    pub const ALL: [Field; 6] = [Field::Audio, Field::Mic, Field::Cursor, Field::Duration, Field::Fps, Field::Quality];
+    pub const ALL: [Field; 6] = [
+        Field::Audio,
+        Field::Mic,
+        Field::Cursor,
+        Field::Duration,
+        Field::Fps,
+        Field::Quality,
+    ];
     pub const TOGGLES: [Field; 3] = [Field::Audio, Field::Mic, Field::Cursor];
     pub const CHIPS: [Field; 3] = [Field::Duration, Field::Fps, Field::Quality];
 
@@ -361,10 +368,20 @@ impl Menu {
             outcome: None,
         };
         for f in Field::ALL {
-            menu.option_w[f.index()] = menu.options(f).iter().map(|o| measure(o, base_px)).fold(0.0, f64::max);
-            menu.tip_w[f.index()] = (measure(f.label(), HINT_PX).ceil(), keycap_w(measure, &f.key().to_string()));
+            menu.option_w[f.index()] = menu
+                .options(f)
+                .iter()
+                .map(|o| measure(o, base_px))
+                .fold(0.0, f64::max);
+            menu.tip_w[f.index()] = (
+                measure(f.label(), HINT_PX).ceil(),
+                keycap_w(measure, &f.key().to_string()),
+            );
         }
-        menu.tip_w[6] = (measure("Record", HINT_PX).ceil(), keycap_w(measure, "\u{21b5}"));
+        menu.tip_w[6] = (
+            measure("Record", HINT_PX).ceil(),
+            keycap_w(measure, "\u{21b5}"),
+        );
         menu.tip_w[7] = (measure("Cancel", HINT_PX).ceil(), keycap_w(measure, "Esc"));
         menu.layout = menu.compute_layout(base_px, measure);
         menu
@@ -384,7 +401,10 @@ impl Menu {
         match field {
             Field::Duration => self.durations.iter().map(|&d| duration_label(d)).collect(),
             Field::Fps => self.fps.iter().map(|f| format!("{f} fps")).collect(),
-            Field::Quality => QUALITIES.iter().map(|q| quality_label(q).to_string()).collect(),
+            Field::Quality => QUALITIES
+                .iter()
+                .map(|q| quality_label(q).to_string())
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -403,7 +423,11 @@ impl Menu {
     pub fn selected(&self, field: Field) -> usize {
         let c = &self.choices;
         match field {
-            Field::Duration => self.durations.iter().position(|&d| d == c.duration).unwrap_or(0),
+            Field::Duration => self
+                .durations
+                .iter()
+                .position(|&d| d == c.duration)
+                .unwrap_or(0),
             Field::Fps => self.fps.iter().position(|&f| f == c.fps).unwrap_or(0),
             Field::Quality => QUALITIES.iter().position(|q| *q == c.quality).unwrap_or(2),
             _ => 0,
@@ -440,8 +464,18 @@ impl Menu {
 
     fn compute_layout(&self, base_px: f64, measure: &dyn Fn(&str, f64) -> f64) -> Layout {
         // columns
-        let chip_value_w = Field::CHIPS.iter().map(|f| self.option_w[f.index()]).fold(0.0, f64::max);
-        let chip_w = (CHIP_PAD_L + CHIP_ICON + CHIP_INNER_GAP + chip_value_w + CHIP_INNER_GAP + CHIP_CHEVRON + CHIP_PAD_R).ceil();
+        let chip_value_w = Field::CHIPS
+            .iter()
+            .map(|f| self.option_w[f.index()])
+            .fold(0.0, f64::max);
+        let chip_w = (CHIP_PAD_L
+            + CHIP_ICON
+            + CHIP_INNER_GAP
+            + chip_value_w
+            + CHIP_INNER_GAP
+            + CHIP_CHEVRON
+            + CHIP_PAD_R)
+            .ceil();
         let label_w = measure("Record", base_px).ceil();
         let cap_w = keycap_w(measure, "\u{21b5}");
         let label_row_w = label_w + KEYCAP_GAP + cap_w;
@@ -471,7 +505,17 @@ impl Menu {
         let toggles = Field::TOGGLES
             .iter()
             .enumerate()
-            .map(|(i, &f)| (f, rect(body_x, col_y(toggles_h) + i as f64 * (TOGGLE + TOGGLE_GAP), TOGGLE, TOGGLE)))
+            .map(|(i, &f)| {
+                (
+                    f,
+                    rect(
+                        body_x,
+                        col_y(toggles_h) + i as f64 * (TOGGLE + TOGGLE_GAP),
+                        TOGGLE,
+                        TOGGLE,
+                    ),
+                )
+            })
             .collect();
 
         let centre_x = body_x + TOGGLE + COLUMN_GAP;
@@ -488,12 +532,33 @@ impl Menu {
             .iter()
             .enumerate()
             .map(|(i, &field)| {
-                let r = rect(chips_x, col_y(chips_h) + i as f64 * (CHIP_H + CHIP_GAP), chip_w, CHIP_H);
-                let icon = rect(r.x + CHIP_PAD_L, r.y + (CHIP_H - CHIP_ICON) / 2.0, CHIP_ICON, CHIP_ICON);
-                let chevron = rect(r.x + r.w - CHIP_PAD_R - CHIP_CHEVRON, r.y + (CHIP_H - CHIP_CHEVRON) / 2.0, CHIP_CHEVRON, CHIP_CHEVRON);
+                let r = rect(
+                    chips_x,
+                    col_y(chips_h) + i as f64 * (CHIP_H + CHIP_GAP),
+                    chip_w,
+                    CHIP_H,
+                );
+                let icon = rect(
+                    r.x + CHIP_PAD_L,
+                    r.y + (CHIP_H - CHIP_ICON) / 2.0,
+                    CHIP_ICON,
+                    CHIP_ICON,
+                );
+                let chevron = rect(
+                    r.x + r.w - CHIP_PAD_R - CHIP_CHEVRON,
+                    r.y + (CHIP_H - CHIP_CHEVRON) / 2.0,
+                    CHIP_CHEVRON,
+                    CHIP_CHEVRON,
+                );
                 let tx = icon.x + CHIP_ICON + CHIP_INNER_GAP;
                 let text = rect(tx, r.y, chevron.x - CHIP_INNER_GAP - tx, CHIP_H);
-                ChipLayout { field, rect: r, icon, text, chevron }
+                ChipLayout {
+                    field,
+                    rect: r,
+                    icon,
+                    text,
+                    chevron,
+                }
             })
             .collect();
         y = body_y + body_h + SECTION_GAP;
@@ -512,18 +577,46 @@ impl Menu {
             hint,
         };
         // room below for the tallest list, so it never needs a bigger surface
-        let lowest = Field::CHIPS.iter().map(|&f| self.list_in(&layout, f).panel).map(|p| p.y + p.h).fold(0.0, f64::max);
+        let lowest = Field::CHIPS
+            .iter()
+            .map(|&f| self.list_in(&layout, f).panel)
+            .map(|p| p.y + p.h)
+            .fold(0.0, f64::max);
         layout.size.1 = layout.size.1.max(lowest + SHADOW);
         layout
     }
 
     fn list_in(&self, layout: &Layout, field: Field) -> ListLayout {
-        let chip = layout.chips.iter().find(|c| c.field == field).expect("a chip").rect;
+        let chip = layout
+            .chips
+            .iter()
+            .find(|c| c.field == field)
+            .expect("a chip")
+            .rect;
         let n = self.options(field).len() as f64;
-        let need = LIST_PAD * 2.0 + ROW_PAD_L + CHECK + ROW_TEXT_GAP + self.option_w[field.index()].ceil() + ROW_PAD_R;
+        let need = LIST_PAD * 2.0
+            + ROW_PAD_L
+            + CHECK
+            + ROW_TEXT_GAP
+            + self.option_w[field.index()].ceil()
+            + ROW_PAD_R;
         let w = chip.w.max(need);
-        let panel = rect(chip.x, chip.y + chip.h + LIST_GAP, w, 2.0 * LIST_PAD + n * ROW_H);
-        let rows = (0..n as usize).map(|i| rect(panel.x + LIST_PAD, panel.y + LIST_PAD + i as f64 * ROW_H, w - 2.0 * LIST_PAD, ROW_H)).collect();
+        let panel = rect(
+            chip.x,
+            chip.y + chip.h + LIST_GAP,
+            w,
+            2.0 * LIST_PAD + n * ROW_H,
+        );
+        let rows = (0..n as usize)
+            .map(|i| {
+                rect(
+                    panel.x + LIST_PAD,
+                    panel.y + LIST_PAD + i as f64 * ROW_H,
+                    w - 2.0 * LIST_PAD,
+                    ROW_H,
+                )
+            })
+            .collect();
         ListLayout { field, panel, rows }
     }
 
@@ -539,7 +632,9 @@ impl Menu {
             return None;
         }
         let (name, key, w) = match self.hover.or(self.focus)? {
-            Target::Toggle(f) | Target::Chip(f) => (f.label(), TipKey::Char(f.key()), self.tip_w[f.index()]),
+            Target::Toggle(f) | Target::Chip(f) => {
+                (f.label(), TipKey::Char(f.key()), self.tip_w[f.index()])
+            }
             Target::Record => ("Record", TipKey::Enter, self.tip_w[6]),
             Target::Close => ("Cancel", TipKey::Esc, self.tip_w[7]),
             Target::Option(_) => return None,
@@ -549,7 +644,12 @@ impl Menu {
             name,
             name_rect: rect(h.x, h.y, w.0, h.h),
             key,
-            keycap: rect(h.x + w.0 + TIP_GAP, h.y + (h.h - KEYCAP_H) / 2.0, w.1, KEYCAP_H),
+            keycap: rect(
+                h.x + w.0 + TIP_GAP,
+                h.y + (h.h - KEYCAP_H) / 2.0,
+                w.1,
+                KEYCAP_H,
+            ),
         })
     }
 
@@ -561,7 +661,11 @@ impl Menu {
         if let Some(list) = self.list()
             && inside(&list.panel, p)
         {
-            return list.rows.iter().position(|r| inside(r, p)).map(Target::Option);
+            return list
+                .rows
+                .iter()
+                .position(|r| inside(r, p))
+                .map(Target::Option);
         }
         let l = &self.layout;
         let (cx, cy) = (l.record.x + RECORD / 2.0, l.record.y + RECORD / 2.0);
@@ -574,11 +678,18 @@ impl Menu {
         if let Some((f, _)) = l.toggles.iter().find(|(_, r)| inside(r, p)) {
             return Some(Target::Toggle(*f));
         }
-        l.chips.iter().find(|c| inside(&c.rect, p)).map(|c| Target::Chip(c.field))
+        l.chips
+            .iter()
+            .find(|c| inside(&c.rect, p))
+            .map(|c| Target::Chip(c.field))
     }
 
     pub fn cursor(&self) -> Cursor {
-        if self.hover.is_some() { Cursor::Pointer } else { Cursor::Default }
+        if self.hover.is_some() {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        }
     }
 
     pub fn motion(&mut self, p: (f64, f64)) {
@@ -598,7 +709,10 @@ impl Menu {
         self.focus = None;
         self.pressed = self.hover;
         // a click anywhere else closes an open list (and does nothing more)
-        if self.open.is_some() && !matches!(self.hover, Some(Target::Option(_) | Target::Chip(_))) && !self.in_list(p) {
+        if self.open.is_some()
+            && !matches!(self.hover, Some(Target::Option(_) | Target::Chip(_)))
+            && !self.in_list(p)
+        {
             self.open = None;
             self.pressed = None;
             self.hover = self.hit(p);
@@ -675,7 +789,10 @@ impl Menu {
                 })
             }
             Key::Char(c) => {
-                if let Some(field) = Field::ALL.into_iter().find(|f| f.key().eq_ignore_ascii_case(&c)) {
+                if let Some(field) = Field::ALL
+                    .into_iter()
+                    .find(|f| f.key().eq_ignore_ascii_case(&c))
+                {
                     self.step(field);
                 }
             }
@@ -684,7 +801,10 @@ impl Menu {
 
     fn tab(&mut self, by: isize) {
         let n = FOCUS_ORDER.len() as isize;
-        let i = match self.focus.and_then(|t| FOCUS_ORDER.iter().position(|&o| o == t)) {
+        let i = match self
+            .focus
+            .and_then(|t| FOCUS_ORDER.iter().position(|&o| o == t))
+        {
             Some(i) => (i as isize + by).rem_euclid(n),
             None if by > 0 => 0,
             None => n - 1,
@@ -740,7 +860,10 @@ mod tests {
     }
 
     fn contains(outer: &RectF, r: &RectF) -> bool {
-        r.x >= outer.x - 1e-9 && r.y >= outer.y - 1e-9 && r.x + r.w <= outer.x + outer.w + 1e-9 && r.y + r.h <= outer.y + outer.h + 1e-9
+        r.x >= outer.x - 1e-9
+            && r.y >= outer.y - 1e-9
+            && r.x + r.w <= outer.x + outer.w + 1e-9
+            && r.y + r.h <= outer.y + outer.h + 1e-9
     }
 
     fn overlap(a: &RectF, b: &RectF) -> bool {
@@ -749,31 +872,73 @@ mod tests {
 
     #[test]
     fn starts_from_the_config() {
-        let rec = Record { audio: true, mic: false, cursor: false, duration: 30, fps: 30, quality: "high".into(), ..Record::default() };
+        let rec = Record {
+            audio: true,
+            mic: false,
+            cursor: false,
+            duration: 30,
+            fps: 30,
+            quality: "high".into(),
+            ..Record::default()
+        };
         let m = Menu::new(Choices::from_config(&rec), 13.0, &measure);
         let c = m.choices();
-        assert_eq!((c.audio, c.mic, c.cursor, c.duration, c.fps, c.quality.as_str()), (true, false, false, 30, 30, "high"));
+        assert_eq!(
+            (
+                c.audio,
+                c.mic,
+                c.cursor,
+                c.duration,
+                c.fps,
+                c.quality.as_str()
+            ),
+            (true, false, false, 30, 30, "high")
+        );
         assert!(m.is_on(Field::Audio) && !m.is_on(Field::Mic) && !m.is_on(Field::Cursor));
         assert_eq!(m.selected(Field::Duration), 2);
         assert_eq!(m.selected(Field::Fps), 0);
         assert_eq!(m.selected(Field::Quality), 1);
-        assert_eq!((m.value_label(Field::Duration), m.value_label(Field::Fps), m.value_label(Field::Quality)), ("30s".into(), "30 fps".into(), "High".into()));
+        assert_eq!(
+            (
+                m.value_label(Field::Duration),
+                m.value_label(Field::Fps),
+                m.value_label(Field::Quality)
+            ),
+            ("30s".into(), "30 fps".into(), "High".into())
+        );
         // defaults
         let d = menu();
         assert_eq!(d.choices(), &Choices::from_config(&Record::default()));
-        assert_eq!((d.value_label(Field::Duration), d.value_label(Field::Fps), d.value_label(Field::Quality)), ("Off".into(), "60 fps".into(), "Very high".into()));
+        assert_eq!(
+            (
+                d.value_label(Field::Duration),
+                d.value_label(Field::Fps),
+                d.value_label(Field::Quality)
+            ),
+            ("Off".into(), "60 fps".into(), "Very high".into())
+        );
         assert_eq!(d.focus, None);
         assert_eq!(d.open, None);
     }
 
     #[test]
     fn unusual_config_values_become_choices() {
-        let rec = Record { duration: 45, fps: 144, ..Record::default() };
+        let rec = Record {
+            duration: 45,
+            fps: 144,
+            ..Record::default()
+        };
         let m = Menu::new(Choices::from_config(&rec), 13.0, &measure);
-        assert_eq!(m.options(Field::Duration), ["Off", "10s", "30s", "45s", "1 min", "5 min"]);
+        assert_eq!(
+            m.options(Field::Duration),
+            ["Off", "10s", "30s", "45s", "1 min", "5 min"]
+        );
         assert_eq!(m.options(Field::Fps), ["30 fps", "60 fps", "144 fps"]);
         assert_eq!(m.choices().duration, 45);
-        assert_eq!(m.options(Field::Quality), ["Medium", "High", "Very high", "Ultra"]);
+        assert_eq!(
+            m.options(Field::Quality),
+            ["Medium", "High", "Very high", "Ultra"]
+        );
     }
 
     #[test]
@@ -782,12 +947,23 @@ mod tests {
         let l = m.layout();
         assert_eq!(l.panel.x, SHADOW);
         assert!(l.size.0 == l.panel.w + 2.0 * SHADOW && l.size.1 >= l.panel.h + 2.0 * SHADOW);
-        let mut boxes = vec![l.header, l.close, l.record, l.record_label, l.keycap, l.hint];
+        let mut boxes = vec![
+            l.header,
+            l.close,
+            l.record,
+            l.record_label,
+            l.keycap,
+            l.hint,
+        ];
         boxes.extend(l.toggles.iter().map(|t| t.1));
         for c in &l.chips {
             boxes.push(c.rect);
             for inner in [c.icon, c.text, c.chevron] {
-                assert!(contains(&c.rect, &inner), "{inner:?} not in chip {:?}", c.rect);
+                assert!(
+                    contains(&c.rect, &inner),
+                    "{inner:?} not in chip {:?}",
+                    c.rect
+                );
             }
             assert!(!overlap(&c.icon, &c.text) && !overlap(&c.text, &c.chevron));
         }
@@ -832,7 +1008,10 @@ mod tests {
         let r = col_mid(l.record.y, l.record_label.y + LABEL_H);
         assert!((t - c).abs() < 1e-9 && (t - r).abs() < 1e-9);
         // columns are at least 28 apart, and the same on both sides of the button
-        let (gl, gr) = (l.record.x - (l.toggles[0].1.x + TOGGLE), l.chips[0].rect.x - (l.record.x + RECORD));
+        let (gl, gr) = (
+            l.record.x - (l.toggles[0].1.x + TOGGLE),
+            l.chips[0].rect.x - (l.record.x + RECORD),
+        );
         assert!(gl >= COLUMN_GAP && (gl - gr).abs() < 1e-9, "{gl} {gr}");
     }
 
@@ -841,8 +1020,14 @@ mod tests {
         let m = menu();
         for f in Field::CHIPS {
             let list = m.list_in(m.layout(), f);
-            assert!(list.panel.y + list.panel.h + SHADOW <= m.layout().size.1 + 1e-9, "{f:?}");
-            assert!(list.panel.x + list.panel.w + SHADOW / 2.0 <= m.layout().size.0, "{f:?}");
+            assert!(
+                list.panel.y + list.panel.h + SHADOW <= m.layout().size.1 + 1e-9,
+                "{f:?}"
+            );
+            assert!(
+                list.panel.x + list.panel.w + SHADOW / 2.0 <= m.layout().size.0,
+                "{f:?}"
+            );
             for r in &list.rows {
                 assert!(contains(&list.panel, r));
             }
@@ -896,7 +1081,10 @@ mod tests {
         let list = m.list().unwrap();
         assert_eq!(list.rows.len(), 5);
         // below the chip, 4 px away
-        assert_eq!(list.panel.y, chip(&m, Field::Duration).rect.y + CHIP_H + 4.0);
+        assert_eq!(
+            list.panel.y,
+            chip(&m, Field::Duration).rect.y + CHIP_H + 4.0
+        );
         // the highlight starts on the current value
         assert_eq!(m.list_sel, 0);
         click(&mut m, centre(&list.rows[3]));
@@ -981,7 +1169,10 @@ mod tests {
         assert_eq!(m.list_sel, 4);
         // Esc closes the list only
         m.key(Key::Escape);
-        assert_eq!((m.open, m.outcome.clone(), m.choices().duration), (None, None, 30));
+        assert_eq!(
+            (m.open, m.outcome.clone(), m.choices().duration),
+            (None, None, 30)
+        );
         m.key(Key::Escape);
         assert_eq!(m.outcome, Some(Outcome::Cancel));
     }
@@ -1014,7 +1205,9 @@ mod tests {
         click(&mut m, a);
         let rec = centre(&m.layout().record);
         click(&mut m, rec);
-        let Some(Outcome::Record(c)) = &m.outcome else { panic!("{:?}", m.outcome) };
+        let Some(Outcome::Record(c)) = &m.outcome else {
+            panic!("{:?}", m.outcome)
+        };
         assert!(c.audio);
         assert_eq!(c.quality, "very_high");
     }
@@ -1046,7 +1239,9 @@ mod tests {
         assert_eq!(m.outcome, None);
         assert_eq!(m.focus, None);
         m.key(Key::Enter);
-        let Some(Outcome::Record(c)) = m.outcome.clone() else { panic!() };
+        let Some(Outcome::Record(c)) = m.outcome.clone() else {
+            panic!()
+        };
         assert!(c.mic && !c.cursor && c.fps == 60 && c.quality == "medium");
 
         let mut m = menu();
@@ -1167,12 +1362,21 @@ mod tests {
         assert!((tip.keycap.y + tip.keycap.h / 2.0 - (l.hint.y + l.hint.h / 2.0)).abs() < 0.01);
 
         m.motion(centre(&chip(&m, Field::Duration).rect));
-        assert_eq!((m.tip().unwrap().name, m.tip().unwrap().key), ("Auto-stop", TipKey::Char('D')));
+        assert_eq!(
+            (m.tip().unwrap().name, m.tip().unwrap().key),
+            ("Auto-stop", TipKey::Char('D'))
+        );
         m.motion(centre(&m.layout().record));
-        assert_eq!((m.tip().unwrap().name, m.tip().unwrap().key), ("Record", TipKey::Enter));
+        assert_eq!(
+            (m.tip().unwrap().name, m.tip().unwrap().key),
+            ("Record", TipKey::Enter)
+        );
         assert_eq!(m.cursor(), Cursor::Pointer);
         m.motion(centre(&m.layout().close));
-        assert_eq!((m.tip().unwrap().name, m.tip().unwrap().key), ("Cancel", TipKey::Esc));
+        assert_eq!(
+            (m.tip().unwrap().name, m.tip().unwrap().key),
+            ("Cancel", TipKey::Esc)
+        );
         m.motion(centre(&m.layout().header));
         assert_eq!(m.cursor(), Cursor::Default);
         assert_eq!(m.tip(), None);
@@ -1195,11 +1399,31 @@ mod tests {
 
     #[test]
     fn choices_apply_over_the_config() {
-        let rec = Record { dir: "/x".into(), codec: "hevc".into(), ..Record::default() };
-        let c = Choices { audio: true, mic: true, cursor: false, duration: 10, fps: 30, quality: "ultra".into() };
+        let rec = Record {
+            dir: "/x".into(),
+            codec: "hevc".into(),
+            ..Record::default()
+        };
+        let c = Choices {
+            audio: true,
+            mic: true,
+            cursor: false,
+            duration: 10,
+            fps: 30,
+            quality: "ultra".into(),
+        };
         let r = c.apply(&rec);
         assert!(r.audio && r.mic && !r.cursor);
-        assert_eq!((r.duration, r.fps, r.quality.as_str(), r.codec.as_str(), r.dir.as_str()), (10, 30, "ultra", "hevc", "/x"));
+        assert_eq!(
+            (
+                r.duration,
+                r.fps,
+                r.quality.as_str(),
+                r.codec.as_str(),
+                r.dir.as_str()
+            ),
+            (10, 30, "ultra", "hevc", "/x")
+        );
     }
 
     #[test]

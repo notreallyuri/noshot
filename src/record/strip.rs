@@ -11,8 +11,8 @@
 
 use super::audio::Which;
 use super::menu::{
-    CHIP_CHEVRON, CHIP_H, CHIP_ICON, CLOSE, ChipLayout, Dir, Field, HINT_PX, KEYCAP_H, Key, LIST_PAD, ListLayout, ROW_H, SHADOW, TipKey,
-    inside, keycap_w, rect,
+    CHIP_CHEVRON, CHIP_H, CHIP_ICON, CLOSE, ChipLayout, Dir, Field, HINT_PX, KEYCAP_H, Key,
+    LIST_PAD, ListLayout, ROW_H, SHADOW, TipKey, inside, keycap_w, rect,
 };
 use crate::ui::{Cursor, RectF};
 
@@ -52,7 +52,12 @@ pub const SUB_PX: f64 = 10.0;
 pub const SUB: &str = "Paused while open";
 
 /// The chip list: label and how many seconds it adds (`None` = turn off).
-pub const OPTIONS: [(&str, Option<u32>); 4] = [("Off", None), ("+30s", Some(30)), ("+1m", Some(60)), ("+5m", Some(300))];
+pub const OPTIONS: [(&str, Option<u32>); 4] = [
+    ("Off", None),
+    ("+30s", Some(30)),
+    ("+1m", Some(60)),
+    ("+5m", Some(300)),
+];
 
 /// What the strip knows when it opens.
 #[derive(Debug, Clone, PartialEq)]
@@ -142,7 +147,11 @@ pub fn clock_text(secs: f64) -> String {
 /// `1:47 left` (`1:02:03 left` from an hour up).
 pub fn left_text(remaining: f64) -> String {
     let s = remaining.max(0.0).ceil() as u64;
-    if s >= 3600 { format!("{}:{:02}:{:02} left", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02} left", s / 60, s % 60) }
+    if s >= 3600 {
+        format!("{}:{:02}:{:02} left", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02} left", s / 60, s % 60)
+    }
 }
 
 fn name_of(t: Target) -> Option<(&'static str, TipKey)> {
@@ -193,7 +202,14 @@ impl Strip {
     /// width of a text at a size, in logical px.
     pub fn new(input: Input, base_px: f64, measure: &dyn Fn(&str, f64) -> f64) -> Self {
         let mut tip_w = [(0.0, 0.0); 6];
-        for t in [Target::Resume, Target::Mic, Target::Desktop, Target::Chip, Target::Stop, Target::Close] {
+        for t in [
+            Target::Resume,
+            Target::Mic,
+            Target::Desktop,
+            Target::Chip,
+            Target::Stop,
+            Target::Close,
+        ] {
             let (name, key) = name_of(t).expect("a control");
             let cap = match key {
                 TipKey::Char(c) => c.to_string(),
@@ -288,7 +304,9 @@ impl Strip {
     /// Apply list row `i`: Off, or add time to what is left (from now when off).
     fn choose(&mut self, i: usize) {
         self.stop_after = match OPTIONS.get(i) {
-            Some((_, Some(add))) => Some(self.stop_after.unwrap_or(self.recorded) + f64::from(*add)),
+            Some((_, Some(add))) => {
+                Some(self.stop_after.unwrap_or(self.recorded) + f64::from(*add))
+            }
             _ => None,
         };
     }
@@ -319,7 +337,12 @@ impl Strip {
             name,
             name_rect: rect(pill.x + HINT_PAD, pill.y, nw, HINT_H),
             key,
-            keycap: rect(pill.x + HINT_PAD + nw + TIP_GAP, pill.y + (HINT_H - KEYCAP_H) / 2.0, kw, KEYCAP_H),
+            keycap: rect(
+                pill.x + HINT_PAD + nw + TIP_GAP,
+                pill.y + (HINT_H - KEYCAP_H) / 2.0,
+                kw,
+                KEYCAP_H,
+            ),
         })
     }
 
@@ -329,7 +352,12 @@ impl Strip {
 
     pub fn hit(&self, p: (f64, f64)) -> Option<Target> {
         if self.open && inside(&self.list.panel, p) {
-            return self.list.rows.iter().position(|r| inside(r, p)).map(Target::Option);
+            return self
+                .list
+                .rows
+                .iter()
+                .position(|r| inside(r, p))
+                .map(Target::Option);
         }
         let l = &self.layout;
         if inside(&l.resume.rect, p) {
@@ -351,7 +379,11 @@ impl Strip {
     }
 
     pub fn cursor(&self) -> Cursor {
-        if self.hover.is_some() { Cursor::Pointer } else { Cursor::Default }
+        if self.hover.is_some() {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        }
     }
 
     pub fn motion(&mut self, p: (f64, f64)) {
@@ -371,7 +403,10 @@ impl Strip {
         self.focus = None;
         self.pressed = self.hover;
         // a click anywhere else closes an open list (and does nothing more)
-        if self.open && !matches!(self.hover, Some(Target::Option(_) | Target::Chip)) && !self.in_list(p) {
+        if self.open
+            && !matches!(self.hover, Some(Target::Option(_) | Target::Chip))
+            && !self.in_list(p)
+        {
             self.open = false;
             self.pressed = None;
             self.hover = self.hit(p);
@@ -462,10 +497,12 @@ impl Strip {
             Dir::Right => 1,
             Dir::Up | Dir::Down => 0,
         };
-        self.focus = Some(match self.focus.and_then(|t| order.iter().position(|&o| o == t)) {
-            None => Target::Resume,
-            Some(i) => order[(i as isize + by).clamp(0, order.len() as isize - 1) as usize],
-        });
+        self.focus = Some(
+            match self.focus.and_then(|t| order.iter().position(|&o| o == t)) {
+                None => Target::Resume,
+                Some(i) => order[(i as isize + by).clamp(0, order.len() as isize - 1) as usize],
+            },
+        );
     }
 
     fn tab(&mut self, by: isize) {
@@ -486,7 +523,9 @@ impl Strip {
             Key::Escape | Key::Tab | Key::BackTab => self.open = false,
             Key::Arrow(Dir::Up) => self.list_sel = (self.list_sel + n - 1) % n,
             Key::Arrow(Dir::Down) => self.list_sel = (self.list_sel + 1) % n,
-            Key::Char(c) if !modified && c.eq_ignore_ascii_case(&'d') => self.list_sel = (self.list_sel + 1) % n,
+            Key::Char(c) if !modified && c.eq_ignore_ascii_case(&'d') => {
+                self.list_sel = (self.list_sel + 1) % n
+            }
             Key::Enter | Key::Space => self.activate(Target::Option(self.list_sel)),
             _ => {}
         }
@@ -503,15 +542,34 @@ fn compute_layout(
     base_px: f64,
     measure: &dyn Fn(&str, f64) -> f64,
 ) -> (Layout, ListLayout) {
-    let time_w = measure("88:88", TIME_PX).max(measure(&clock_text(input.recorded), TIME_PX)).max(measure(SUB, SUB_PX)).ceil();
+    let time_w = measure("88:88", TIME_PX)
+        .max(measure(&clock_text(input.recorded), TIME_PX))
+        .max(measure(SUB, SUB_PX))
+        .ceil();
     let resume_text_w = measure("Resume", base_px).ceil();
     let resume_w = BUTTON_PAD + PLAY + BUTTON_ICON_GAP + resume_text_w + BUTTON_PAD + 2.0;
-    let chip_text_w = measure("88:88 left", base_px).max(measure("Off", base_px)).max(measure(&left_text(input.stop_after.unwrap_or(0.0)), base_px)).ceil();
-    let chip_w = (CHIP_PAD_L + CHIP_ICON + CHIP_INNER_GAP + chip_text_w + CHIP_INNER_GAP + CHIP_CHEVRON + CHIP_PAD_R).ceil();
+    let chip_text_w = measure("88:88 left", base_px)
+        .max(measure("Off", base_px))
+        .max(measure(
+            &left_text(input.stop_after.unwrap_or(0.0)),
+            base_px,
+        ))
+        .ceil();
+    let chip_w = (CHIP_PAD_L
+        + CHIP_ICON
+        + CHIP_INNER_GAP
+        + chip_text_w
+        + CHIP_INNER_GAP
+        + CHIP_CHEVRON
+        + CHIP_PAD_R)
+        .ceil();
     let stop_text_w = measure("Stop & save", base_px).ceil();
     let stop_w = BUTTON_PAD + STOP_SQUARE + BUTTON_ICON_GAP + stop_text_w + BUTTON_PAD + 2.0;
 
-    let option_w = OPTIONS.iter().map(|(l, _)| measure(l, base_px)).fold(0.0, f64::max);
+    let option_w = OPTIONS
+        .iter()
+        .map(|(l, _)| measure(l, base_px))
+        .fold(0.0, f64::max);
     let list_need = 2.0 * LIST_PAD + ROW_PAD_L + option_w.ceil() + ROW_PAD_R;
     let list_h = 2.0 * LIST_PAD + OPTIONS.len() as f64 * ROW_H;
 
@@ -559,7 +617,11 @@ fn compute_layout(
         let r = rect(x, mid - BUTTON_H / 2.0, w, BUTTON_H);
         let icon = rect(r.x + BUTTON_PAD, mid - icon_w / 2.0, icon_w, icon_w);
         let text = rect(icon.x + icon_w + BUTTON_ICON_GAP, r.y, text_w, BUTTON_H);
-        ButtonLayout { rect: r, icon, text }
+        ButtonLayout {
+            rect: r,
+            icon,
+            text,
+        }
     };
     let resume = button(x, resume_w, PLAY, resume_text_w);
     x += resume_w + DIVIDER_GAP;
@@ -571,10 +633,26 @@ fn compute_layout(
     x += ROW + GAP;
 
     let chip_r = rect(x, mid - CHIP_H / 2.0, chip_w, CHIP_H);
-    let icon = rect(chip_r.x + CHIP_PAD_L, chip_r.y + (CHIP_H - CHIP_ICON) / 2.0, CHIP_ICON, CHIP_ICON);
-    let chevron = rect(chip_r.x + chip_r.w - CHIP_PAD_R - CHIP_CHEVRON, chip_r.y + (CHIP_H - CHIP_CHEVRON) / 2.0, CHIP_CHEVRON, CHIP_CHEVRON);
+    let icon = rect(
+        chip_r.x + CHIP_PAD_L,
+        chip_r.y + (CHIP_H - CHIP_ICON) / 2.0,
+        CHIP_ICON,
+        CHIP_ICON,
+    );
+    let chevron = rect(
+        chip_r.x + chip_r.w - CHIP_PAD_R - CHIP_CHEVRON,
+        chip_r.y + (CHIP_H - CHIP_CHEVRON) / 2.0,
+        CHIP_CHEVRON,
+        CHIP_CHEVRON,
+    );
     let tx = icon.x + CHIP_ICON + CHIP_INNER_GAP;
-    let chip = ChipLayout { field: Field::Duration, rect: chip_r, icon, text: rect(tx, chip_r.y, chevron.x - CHIP_INNER_GAP - tx, CHIP_H), chevron };
+    let chip = ChipLayout {
+        field: Field::Duration,
+        rect: chip_r,
+        icon,
+        text: rect(tx, chip_r.y, chevron.x - CHIP_INNER_GAP - tx, CHIP_H),
+        chevron,
+    };
     x += chip_w + DIVIDER_GAP;
     put_divider(&mut x, 2);
 
@@ -583,11 +661,27 @@ fn compute_layout(
     let close = rect(x, mid - CLOSE / 2.0, CLOSE, CLOSE);
 
     let list_w = chip_r.w.max(list_need);
-    let list_panel = rect(chip_r.x + chip_r.w - list_w, oy + panel_h + LIST_GAP, list_w, list_h);
+    let list_panel = rect(
+        chip_r.x + chip_r.w - list_w,
+        oy + panel_h + LIST_GAP,
+        list_w,
+        list_h,
+    );
     let rows = (0..OPTIONS.len())
-        .map(|i| rect(list_panel.x + LIST_PAD, list_panel.y + LIST_PAD + i as f64 * ROW_H, list_w - 2.0 * LIST_PAD, ROW_H))
+        .map(|i| {
+            rect(
+                list_panel.x + LIST_PAD,
+                list_panel.y + LIST_PAD + i as f64 * ROW_H,
+                list_w - 2.0 * LIST_PAD,
+                ROW_H,
+            )
+        })
         .collect();
-    let list = ListLayout { field: Field::Duration, panel: list_panel, rows };
+    let list = ListLayout {
+        field: Field::Duration,
+        panel: list_panel,
+        rows,
+    };
 
     let layout = Layout {
         size: (panel_w + 2.0 * SHADOW, panel_h + 2.0 * below),
@@ -615,7 +709,13 @@ mod tests {
     }
 
     fn input() -> Input {
-        Input { recorded: 133.0, stop_after: Some(240.0), mic: true, desktop: false, live: true }
+        Input {
+            recorded: 133.0,
+            stop_after: Some(240.0),
+            mic: true,
+            desktop: false,
+            live: true,
+        }
     }
 
     fn strip() -> Strip {
@@ -632,7 +732,10 @@ mod tests {
     }
 
     fn contains(outer: &RectF, r: &RectF) -> bool {
-        r.x >= outer.x - 1e-9 && r.y >= outer.y - 1e-9 && r.x + r.w <= outer.x + outer.w + 1e-9 && r.y + r.h <= outer.y + outer.h + 1e-9
+        r.x >= outer.x - 1e-9
+            && r.y >= outer.y - 1e-9
+            && r.x + r.w <= outer.x + outer.w + 1e-9
+            && r.y + r.h <= outer.y + outer.h + 1e-9
     }
 
     fn overlap(a: &RectF, b: &RectF) -> bool {
@@ -650,7 +753,18 @@ mod tests {
         assert_eq!(left_text(3723.0), "1:02:03 left");
         let s = strip();
         assert_eq!(s.chip_label(), "1:47 left");
-        assert_eq!(Strip::new(Input { stop_after: None, ..input() }, 13.0, &measure).chip_label(), "Off");
+        assert_eq!(
+            Strip::new(
+                Input {
+                    stop_after: None,
+                    ..input()
+                },
+                13.0,
+                &measure
+            )
+            .chip_label(),
+            "Off"
+        );
     }
 
     #[test]
@@ -658,9 +772,20 @@ mod tests {
         let s = strip();
         let l = s.layout();
         let panel = l.panel;
-        assert!(contains(&RectF { x: 0.0, y: 0.0, w: l.size.0, h: l.size.1 }, &panel));
+        assert!(contains(
+            &RectF {
+                x: 0.0,
+                y: 0.0,
+                w: l.size.0,
+                h: l.size.1
+            },
+            &panel
+        ));
         // centred in the surface both ways
-        assert!((panel.x * 2.0 + panel.w - l.size.0).abs() < 1e-6 && (panel.y * 2.0 + panel.h - l.size.1).abs() < 1e-6);
+        assert!(
+            (panel.x * 2.0 + panel.w - l.size.0).abs() < 1e-6
+                && (panel.y * 2.0 + panel.h - l.size.1).abs() < 1e-6
+        );
         let parts = [
             l.dot,
             l.time,
@@ -684,7 +809,16 @@ mod tests {
         // time above sub-line, both left of the first divider
         assert!(l.time.y + l.time.h <= l.sub.y + 1e-9 && l.time.x + l.time.w <= l.dividers[0].x);
         // left to right, as designed
-        let xs = [l.dot.x, l.time.x, l.resume.rect.x, l.mic.x, l.desktop.x, l.chip.rect.x, l.stop.rect.x, l.close.x];
+        let xs = [
+            l.dot.x,
+            l.time.x,
+            l.resume.rect.x,
+            l.mic.x,
+            l.desktop.x,
+            l.chip.rect.x,
+            l.stop.rect.x,
+            l.close.x,
+        ];
         assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
         // text boxes sit inside their buttons
         assert!(contains(&l.resume.rect, &l.resume.text) && contains(&l.stop.rect, &l.stop.text));
@@ -697,7 +831,15 @@ mod tests {
         let l = s.layout().clone();
         click(&mut s, centre(&l.chip.rect));
         let list = s.list().unwrap().clone();
-        assert!(contains(&RectF { x: 0.0, y: 0.0, w: l.size.0, h: l.size.1 }, &list.panel));
+        assert!(contains(
+            &RectF {
+                x: 0.0,
+                y: 0.0,
+                w: l.size.0,
+                h: l.size.1
+            },
+            &list.panel
+        ));
         assert!(list.panel.y >= l.panel.y + l.panel.h);
         assert!((list.panel.x + list.panel.w - (l.chip.rect.x + l.chip.rect.w)).abs() < 1e-6);
         assert_eq!(list.rows.len(), 4);
@@ -757,13 +899,28 @@ mod tests {
         assert!(s.is_on(Which::Desktop));
         assert_eq!(
             s.take_actions(),
-            [Action::Mute { which: Which::Mic, muted: true }, Action::Mute { which: Which::Desktop, muted: false }]
+            [
+                Action::Mute {
+                    which: Which::Mic,
+                    muted: true
+                },
+                Action::Mute {
+                    which: Which::Desktop,
+                    muted: false
+                }
+            ]
         );
         assert!(s.take_actions().is_empty());
         let l = s.layout().clone();
         click(&mut s, centre(&l.mic));
         assert!(s.is_on(Which::Mic));
-        assert_eq!(s.take_actions(), [Action::Mute { which: Which::Mic, muted: false }]);
+        assert_eq!(
+            s.take_actions(),
+            [Action::Mute {
+                which: Which::Mic,
+                muted: false
+            }]
+        );
         // a refused mute is taken back
         s.force(Which::Mic, false);
         assert!(!s.is_on(Which::Mic));
@@ -772,7 +929,14 @@ mod tests {
 
     #[test]
     fn toggles_are_dead_without_live_routing() {
-        let mut s = Strip::new(Input { live: false, ..input() }, 13.0, &measure);
+        let mut s = Strip::new(
+            Input {
+                live: false,
+                ..input()
+            },
+            13.0,
+            &measure,
+        );
         let l = s.layout().clone();
         assert_eq!(s.hit(centre(&l.mic)), None);
         assert_eq!(s.hit(centre(&l.desktop)), None);
@@ -912,7 +1076,15 @@ mod tests {
         let tip = s.tip().unwrap();
         assert_eq!((tip.name, tip.key), ("Microphone", TipKey::Char('M')));
         assert!(tip.pill.y >= l.panel.y + l.panel.h);
-        assert!(contains(&RectF { x: 0.0, y: 0.0, w: l.size.0, h: l.size.1 }, &tip.pill));
+        assert!(contains(
+            &RectF {
+                x: 0.0,
+                y: 0.0,
+                w: l.size.0,
+                h: l.size.1
+            },
+            &tip.pill
+        ));
         assert!(contains(&tip.pill, &tip.name_rect) && contains(&tip.pill, &tip.keycap));
         s.motion(centre(&l.resume.rect));
         assert_eq!(s.tip().unwrap().key, TipKey::Enter);

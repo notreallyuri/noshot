@@ -15,7 +15,9 @@ pub fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for &b in s.as_bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -25,20 +27,35 @@ pub fn urlencode(s: &str) -> String {
 /// The first http(s) URL in a host's reply (they answer with bare text, or
 /// with a bit of HTML or JSON around it).
 pub fn extract_url(reply: &str) -> Option<String> {
-    let start = reply.find("https://").into_iter().chain(reply.find("http://")).min()?;
+    let start = reply
+        .find("https://")
+        .into_iter()
+        .chain(reply.find("http://"))
+        .min()?;
     let url: String = reply[start..]
         .chars()
         .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '<' | '>'))
         .collect();
     // "http://" or "https://" alone is not a URL
-    (url.split_once("://").is_some_and(|(_, rest)| !rest.is_empty())).then_some(url)
+    (url.split_once("://")
+        .is_some_and(|(_, rest)| !rest.is_empty()))
+    .then_some(url)
 }
 
 /// A multipart/form-data body: the extra text `fields` first, then the file.
-pub fn multipart_body(boundary: &str, field: &str, filename: &str, data: &[u8], fields: &BTreeMap<String, String>) -> Vec<u8> {
+pub fn multipart_body(
+    boundary: &str,
+    field: &str,
+    filename: &str,
+    data: &[u8],
+    fields: &BTreeMap<String, String>,
+) -> Vec<u8> {
     let mut body = Vec::with_capacity(data.len() + 512);
     for (name, value) in fields {
-        let part = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{value}\r\n", quote(name));
+        let part = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{value}\r\n",
+            quote(name)
+        );
         body.extend_from_slice(part.as_bytes());
     }
     let head = format!(
@@ -53,11 +70,15 @@ pub fn multipart_body(boundary: &str, field: &str, filename: &str, data: &[u8], 
 }
 
 fn quote(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\r', '\n'], " ")
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\r', '\n'], " ")
 }
 
 fn boundary() -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
     format!("----noshot{nanos:x}{:x}", std::process::id())
 }
 
@@ -90,9 +111,24 @@ fn upload_to(agent: &ureq::Agent, host: &Host, png: &[u8]) -> Result<String> {
     }
     let text = text.trim();
     if !status.is_success() {
-        bail!("HTTP {}{}", status.as_u16(), if text.is_empty() { String::new() } else { format!(": {}", clip(text)) });
+        bail!(
+            "HTTP {}{}",
+            status.as_u16(),
+            if text.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", clip(text))
+            }
+        );
     }
-    bail!("{}", if text.is_empty() { "the host returned nothing".into() } else { clip(text) })
+    bail!(
+        "{}",
+        if text.is_empty() {
+            "the host returned nothing".into()
+        } else {
+            clip(text)
+        }
+    )
 }
 
 fn clip(s: &str) -> String {
@@ -161,16 +197,28 @@ mod tests {
 
     #[test]
     fn encodes_urls() {
-        assert_eq!(urlencode("https://a.b/c d.png?x=1&y"), "https%3A%2F%2Fa.b%2Fc%20d.png%3Fx%3D1%26y");
+        assert_eq!(
+            urlencode("https://a.b/c d.png?x=1&y"),
+            "https%3A%2F%2Fa.b%2Fc%20d.png%3Fx%3D1%26y"
+        );
         assert_eq!(urlencode("AZaz09-._~"), "AZaz09-._~");
         assert_eq!(urlencode("é"), "%C3%A9");
     }
 
     #[test]
     fn finds_urls_in_replies() {
-        assert_eq!(extract_url("https://litter.catbox.moe/abc.png\n").as_deref(), Some("https://litter.catbox.moe/abc.png"));
-        assert_eq!(extract_url("{\"url\":\"http://x.y/z.png\"}").as_deref(), Some("http://x.y/z.png"));
-        assert_eq!(extract_url("<a href='https://x.y/1'>x</a>").as_deref(), Some("https://x.y/1"));
+        assert_eq!(
+            extract_url("https://litter.catbox.moe/abc.png\n").as_deref(),
+            Some("https://litter.catbox.moe/abc.png")
+        );
+        assert_eq!(
+            extract_url("{\"url\":\"http://x.y/z.png\"}").as_deref(),
+            Some("http://x.y/z.png")
+        );
+        assert_eq!(
+            extract_url("<a href='https://x.y/1'>x</a>").as_deref(),
+            Some("https://x.y/1")
+        );
         assert_eq!(extract_url("Error: file too large"), None);
         assert_eq!(extract_url("see https://"), None);
         assert_eq!(extract_url(""), None);
@@ -182,7 +230,9 @@ mod tests {
         fields.insert("reqtype".to_string(), "fileupload".to_string());
         let body = multipart_body("B", "fileToUpload", "a\"b.png", &[0, 255, 10], &fields);
         let mut expected = Vec::new();
-        expected.extend_from_slice(b"--B\r\nContent-Disposition: form-data; name=\"reqtype\"\r\n\r\nfileupload\r\n");
+        expected.extend_from_slice(
+            b"--B\r\nContent-Disposition: form-data; name=\"reqtype\"\r\n\r\nfileupload\r\n",
+        );
         expected.extend_from_slice(
             b"--B\r\nContent-Disposition: form-data; name=\"fileToUpload\"; filename=\"a\\\"b.png\"\r\nContent-Type: image/png\r\n\r\n",
         );
@@ -194,14 +244,20 @@ mod tests {
     #[test]
     fn builds_lens_link() {
         assert_eq!(
-            lens_link("https://lens.google.com/uploadbyurl?url=", "https://h/a.png"),
+            lens_link(
+                "https://lens.google.com/uploadbyurl?url=",
+                "https://h/a.png"
+            ),
             "https://lens.google.com/uploadbyurl?url=https%3A%2F%2Fh%2Fa.png"
         );
     }
 
     /// One-shot local HTTP server answering with `status` and `reply`; returns
     /// its address and a handle yielding the raw request.
-    fn serve_once(status: &'static str, reply: &'static str) -> (String, std::thread::JoinHandle<Vec<u8>>) {
+    fn serve_once(
+        status: &'static str,
+        reply: &'static str,
+    ) -> (String, std::thread::JoinHandle<Vec<u8>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = std::thread::spawn(move || {
@@ -227,7 +283,10 @@ mod tests {
                     break;
                 }
             }
-            let resp = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
             sock.write_all(resp.as_bytes()).unwrap();
             req
         });
@@ -235,7 +294,11 @@ mod tests {
     }
 
     fn host(url: String) -> Host {
-        Host { url, field: "fileToUpload".into(), fields: BTreeMap::from([("time".to_string(), "24h".to_string())]) }
+        Host {
+            url,
+            field: "fileToUpload".into(),
+            fields: BTreeMap::from([("time".to_string(), "24h".to_string())]),
+        }
     }
 
     #[test]

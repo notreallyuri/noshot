@@ -207,8 +207,18 @@ fn misplaced_flags(cli: &Cli) -> Option<String> {
     } else {
         (recs, "recording", "screenshot")
     };
-    let names: Vec<&str> = wrong.iter().filter(|(_, set)| *set).map(|(n, _)| *n).collect();
-    (!names.is_empty()).then(|| format!("{} only work{} with {family}, not with a {kind} mode", names.join(", "), if names.len() == 1 { "s" } else { "" }))
+    let names: Vec<&str> = wrong
+        .iter()
+        .filter(|(_, set)| *set)
+        .map(|(n, _)| *n)
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "{} only work{} with {family}, not with a {kind} mode",
+            names.join(", "),
+            if names.len() == 1 { "s" } else { "" }
+        )
+    })
 }
 
 /// The config file with the command line applied on top.
@@ -240,7 +250,10 @@ impl Settings {
             copy: default_has(Act::Copy) && !cli.no_copy,
             save: default_has(Act::Save) && !cli.no_save,
             ask: cli.ask || cfg.save.mode == SaveMode::Ask,
-            dir: cli.dir.clone().unwrap_or_else(|| config::expand(&cfg.save.dir)),
+            dir: cli
+                .dir
+                .clone()
+                .unwrap_or_else(|| config::expand(&cfg.save.dir)),
             name_format: cli.name_format.clone().unwrap_or(cfg.save.name_format),
             cursor: cli.cursor || cfg.capture.cursor,
             // --edit wins over `instant` in the config: there is no editing step to draw in otherwise
@@ -264,7 +277,10 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     match args.next().and_then(|a| a.into_string().ok()).as_deref() {
         Some(output::SERVE_CLIPBOARD) => {
-            let mime = args.next().and_then(|a| a.into_string().ok()).unwrap_or_else(|| "image/png".into());
+            let mime = args
+                .next()
+                .and_then(|a| a.into_string().ok())
+                .unwrap_or_else(|| "image/png".into());
             return report(output::serve_clipboard(&mime));
         }
         Some(output::NOTIFY_SAVED) => {
@@ -369,7 +385,9 @@ fn report(result: Result<()>) -> ExitCode {
 /// overlay. The lock is a kernel file lock, so it vanishes with the process —
 /// there is no stale lock to clean up after a crash.
 fn single_instance() -> Result<Option<File>> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     let file = File::create(dir.join("noshot.lock")).context("creating the lock file")?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
@@ -383,8 +401,19 @@ fn single_instance() -> Result<Option<File>> {
 fn annotate(image: &mut Image, area: Rect, strokes: &[draw::Stroke]) {
     let scale = image.width as f64 / area.w.max(1) as f64;
     let (width, height) = (image.width as usize, image.height as usize);
-    let mut canvas = paint::Canvas { data: &mut image.data, width, height, translucent: false };
-    draw::render(&mut canvas, strokes, (area.x as f64, area.y as f64), scale, area);
+    let mut canvas = paint::Canvas {
+        data: &mut image.data,
+        width,
+        height,
+        translucent: false,
+    };
+    draw::render(
+        &mut canvas,
+        strokes,
+        (area.x as f64, area.y as f64),
+        scale,
+        area,
+    );
 }
 
 /// Ok(false) when the user cancelled or another capture is already running.
@@ -410,7 +439,11 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
             } else {
                 Vec::new()
             };
-            let Some((area, chosen, strokes)) = session.select(windows, s.instant, s.edit, &s.style)? else { return Ok(false) };
+            let Some((area, chosen, strokes)) =
+                session.select(windows, s.instant, s.edit, &s.style)?
+            else {
+                return Ok(false);
+            };
             action = chosen;
             annotations = Some((area, strokes));
             compose(session.shots(), area)
@@ -426,10 +459,16 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
         }
         Mode::All => {
             let shots = session.capture(None, s.cursor)?;
-            let area = shots.iter().map(|s| s.logical).reduce(|a, b| a.union(&b)).unwrap_or(Rect::new(0, 0, 0, 0));
+            let area = shots
+                .iter()
+                .map(|s| s.logical)
+                .reduce(|a, b| a.union(&b))
+                .unwrap_or(Rect::new(0, 0, 0, 0));
             compose(shots, area)
         }
-        Mode::Record | Mode::RecordMenu | Mode::RecordStop | Mode::RecordPause | Mode::Status => unreachable!("dispatched in main"),
+        Mode::Record | Mode::RecordMenu | Mode::RecordStop | Mode::RecordPause | Mode::Status => {
+            unreachable!("dispatched in main")
+        }
     }
     .ok_or_else(|| anyhow!("the selection is not on any monitor"))?;
     let mut image = image;
@@ -491,7 +530,11 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
 
     match (&saved, copied) {
         (Some(path), copied) if s.notify_save => {
-            let summary = if copied { "Screenshot copied and saved" } else { "Screenshot saved" };
+            let summary = if copied {
+                "Screenshot copied and saved"
+            } else {
+                "Screenshot saved"
+            };
             output::notify_saved(summary, path);
         }
         (None, true) if s.notify_copy => output::notify("Screenshot copied", "", None),
@@ -513,7 +556,11 @@ fn search(png: &[u8], s: &Settings) -> Result<()> {
         }
     }
     if s.notify_search {
-        output::notify("Reverse search", "Opened Google Lens — image URL copied", None);
+        output::notify(
+            "Reverse search",
+            "Opened Google Lens — image URL copied",
+            None,
+        );
     }
     Ok(())
 }

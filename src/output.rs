@@ -78,7 +78,12 @@ fn copy_as(data: &[u8], mime: &str) -> Result<()> {
         .spawn()
         .context("starting the clipboard server")?;
 
-    child.stdin.take().expect("piped").write_all(data).context("handing the image to the clipboard server")?;
+    child
+        .stdin
+        .take()
+        .expect("piped")
+        .write_all(data)
+        .context("handing the image to the clipboard server")?;
 
     let mut line = String::new();
     BufReader::new(child.stdout.take().expect("piped")).read_line(&mut line)?;
@@ -97,7 +102,11 @@ pub fn serve_clipboard(mime: &str) -> Result<()> {
     opts.foreground(true);
     // Plain text is offered under every standard text type (text/plain,
     // UTF8_STRING, STRING, TEXT, ...), not just one.
-    let kind = if mime.starts_with("text/") { MimeType::Text } else { MimeType::Specific(mime.to_string()) };
+    let kind = if mime.starts_with("text/") {
+        MimeType::Text
+    } else {
+        MimeType::Specific(mime.to_string())
+    };
     let prepared = opts
         .prepare_copy(Source::Bytes(data.into_boxed_slice()), kind)
         .context("taking the clipboard")?;
@@ -118,7 +127,9 @@ pub fn save_as(png: &[u8], dir: &Path, name_format: &str) -> Result<Option<PathB
         .set_file_name(format!("{}.png", stamp(name_format)))
         .add_filter("PNG image", &["png"])
         .save_file();
-    let Some(mut path) = chosen else { return Ok(None) };
+    let Some(mut path) = chosen else {
+        return Ok(None);
+    };
     if path.extension().is_none() {
         path.set_extension("png");
     }
@@ -148,7 +159,9 @@ pub fn notify_saved(summary: &str, path: &Path) {
 
 /// Body of the helper: show the notification, wait for a button.
 pub fn run_notify_saved(summary: &str, path: &Path) -> Result<()> {
-    let Some(file) = path.to_str() else { return Ok(()) };
+    let Some(file) = path.to_str() else {
+        return Ok(());
+    };
     // some daemons keep the popup in their history and never report it
     // closed; don't linger forever waiting on a button nobody will press
     std::thread::spawn(|| {
@@ -163,7 +176,9 @@ pub fn run_notify_saved(summary: &str, path: &Path) -> Result<()> {
     } else {
         n.icon("video-x-generic");
     }
-    n.action("open", "Open").action("folder", "Show in folder").action("delete", "Delete");
+    n.action("open", "Open")
+        .action("folder", "Show in folder")
+        .action("delete", "Delete");
     let handle = n.show().context("showing the notification")?;
     handle.wait_for_action(|action| match action {
         "open" => detach(Command::new("xdg-open").arg(path)),
@@ -179,13 +194,25 @@ pub fn run_notify_saved(summary: &str, path: &Path) -> Result<()> {
 }
 
 fn is_image(path: &Path) -> bool {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+    )
 }
 
 /// Start a program and let it run on without us.
 fn detach(cmd: &mut Command) {
-    let _ = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn();
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
 }
 
 /// Open the file manager with the file selected (org.freedesktop.FileManager1),
@@ -193,8 +220,20 @@ fn detach(cmd: &mut Command) {
 fn show_in_folder(path: &Path) {
     let uri = file_uri(path);
     let shown = Command::new("busctl")
-        .args(["--user", "call", "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1"])
-        .args(["org.freedesktop.FileManager1", "ShowItems", "ass", "1", &uri, ""])
+        .args([
+            "--user",
+            "call",
+            "org.freedesktop.FileManager1",
+            "/org/freedesktop/FileManager1",
+        ])
+        .args([
+            "org.freedesktop.FileManager1",
+            "ShowItems",
+            "ass",
+            "1",
+            &uri,
+            "",
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -208,7 +247,9 @@ fn file_uri(path: &Path) -> String {
     let mut uri = String::from("file://");
     for &b in path.as_os_str().as_encoded_bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => uri.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                uri.push(b as char)
+            }
             _ => uri.push_str(&format!("%{b:02X}")),
         }
     }
@@ -232,7 +273,10 @@ pub fn notify_error(body: &str) {
 
 pub fn notify_error_as(summary: &str, body: &str) {
     let mut n = notify_rust::Notification::new();
-    n.appname("noshot").summary(summary).body(body).urgency(notify_rust::Urgency::Critical);
+    n.appname("noshot")
+        .summary(summary)
+        .body(body)
+        .urgency(notify_rust::Urgency::Critical);
     let _ = n.show();
 }
 

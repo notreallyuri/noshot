@@ -37,9 +37,14 @@ pub enum Which {
 // ---------------------------------------------------------------- command lines
 
 pub fn load_sink_args() -> Vec<String> {
-    ["load-module", "module-null-sink", &format!("sink_name={SINK}"), "sink_properties=device.description='noshot recording'"]
-        .map(String::from)
-        .to_vec()
+    [
+        "load-module",
+        "module-null-sink",
+        &format!("sink_name={SINK}"),
+        "sink_properties=device.description='noshot recording'",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 pub fn load_loopback_args(source: &str) -> Vec<String> {
@@ -62,7 +67,11 @@ pub fn unload_args(module: u32) -> Vec<String> {
 }
 
 pub fn mute_args(sink_input: u32, muted: bool) -> Vec<String> {
-    vec!["set-sink-input-mute".into(), sink_input.to_string(), if muted { "1" } else { "0" }.into()]
+    vec![
+        "set-sink-input-mute".into(),
+        sink_input.to_string(),
+        if muted { "1" } else { "0" }.into(),
+    ]
 }
 
 /// The pulse source a configured gsr audio name stands for. `default_output`
@@ -79,7 +88,10 @@ pub fn resolve_source(name: &str, default_sink: &str, default_source: &str) -> O
 /// Module arguments are one space-separated string: names with spaces or
 /// quotes would be split or misread.
 fn plain_name(name: &str) -> bool {
-    !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c == '\'' || c == '"')
+    !name.is_empty()
+        && !name
+            .chars()
+            .any(|c| c.is_whitespace() || c == '\'' || c == '"')
 }
 
 // ---------------------------------------------------------------- parsing
@@ -100,7 +112,11 @@ pub fn parse_modules(text: &str) -> Vec<Module> {
             let mut f = l.split('\t');
             let id = f.next()?.trim().parse().ok()?;
             let name = f.next()?.trim().to_string();
-            Some(Module { id, name, args: f.next().unwrap_or("").to_string() })
+            Some(Module {
+                id,
+                name,
+                args: f.next().unwrap_or("").to_string(),
+            })
         })
         .collect()
 }
@@ -109,8 +125,12 @@ pub fn parse_modules(text: &str) -> Vec<Module> {
 /// then the sink, the order they must be unloaded in.
 pub fn leftovers(modules: &[Module]) -> Vec<u32> {
     let has = |m: &Module, token: &str| m.args.split_whitespace().any(|a| a == token);
-    let loops = modules.iter().filter(|m| m.name == "module-loopback" && has(m, &format!("sink={SINK}")));
-    let sinks = modules.iter().filter(|m| m.name == "module-null-sink" && has(m, &format!("sink_name={SINK}")));
+    let loops = modules
+        .iter()
+        .filter(|m| m.name == "module-loopback" && has(m, &format!("sink={SINK}")));
+    let sinks = modules
+        .iter()
+        .filter(|m| m.name == "module-null-sink" && has(m, &format!("sink_name={SINK}")));
     loops.chain(sinks).map(|m| m.id).collect()
 }
 
@@ -130,7 +150,11 @@ pub fn parse_sink_inputs(text: &str) -> Vec<SinkInput> {
         let line = line.trim();
         if let Some(id) = line.strip_prefix("Sink Input #") {
             if let Ok(id) = id.trim().parse() {
-                out.push(SinkInput { id, owner: None, muted: false });
+                out.push(SinkInput {
+                    id,
+                    owner: None,
+                    muted: false,
+                });
             }
         } else if let Some(last) = out.last_mut() {
             if let Some(v) = line.strip_prefix("Owner Module:") {
@@ -145,7 +169,9 @@ pub fn parse_sink_inputs(text: &str) -> Vec<SinkInput> {
 
 /// The module id `pactl load-module` prints.
 pub fn parse_module_id(out: &str) -> Result<u32> {
-    out.trim().parse().with_context(|| format!("pactl load-module printed {out:?}, not a module id"))
+    out.trim()
+        .parse()
+        .with_context(|| format!("pactl load-module printed {out:?}, not a module id"))
 }
 
 // ---------------------------------------------------------------- pactl
@@ -158,7 +184,11 @@ fn pactl(args: &[String]) -> Result<String> {
         .output()
         .map_err(|e| anyhow!("running pactl: {e}"))?;
     if !out.status.success() {
-        bail!("pactl {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+        bail!(
+            "pactl {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -189,7 +219,12 @@ pub fn setup(mic_device: &str, desktop_device: &str, mic: bool, desktop: bool) -
     let (mic_source, desktop_source) = (source(mic_device)?, source(desktop_device)?);
     unload_leftovers();
 
-    let mut route = Audio { live: true, mic, desktop, ..Audio::default() };
+    let mut route = Audio {
+        live: true,
+        mic,
+        desktop,
+        ..Audio::default()
+    };
     let built = (|| -> Result<()> {
         route.sink_module = parse_module_id(&pactl(&load_sink_args())?)?;
         route.mic_module = parse_module_id(&pactl(&load_loopback_args(&mic_source))?)?;
@@ -245,7 +280,11 @@ pub fn is_muted(route: &Audio, which: Which) -> Result<bool> {
         Which::Desktop => route.desktop_module,
     };
     let inputs = parse_sink_inputs(&pactl_str(&["list", "sink-inputs"])?);
-    inputs.iter().find(|i| i.owner == Some(module)).map(|i| i.muted).ok_or_else(|| anyhow!("no sink-input for module {module}"))
+    inputs
+        .iter()
+        .find(|i| i.owner == Some(module))
+        .map(|i| i.muted)
+        .ok_or_else(|| anyhow!("no sink-input for module {module}"))
 }
 
 /// Unload the modules of `route` (loopbacks before their sink), then anything
@@ -282,7 +321,12 @@ mod tests {
     fn command_lines() {
         assert_eq!(
             load_sink_args(),
-            ["load-module", "module-null-sink", "sink_name=noshot_rec", "sink_properties=device.description='noshot recording'"]
+            [
+                "load-module",
+                "module-null-sink",
+                "sink_name=noshot_rec",
+                "sink_properties=device.description='noshot recording'"
+            ]
         );
         assert_eq!(
             load_loopback_args("alsa_input.x"),
@@ -304,13 +348,25 @@ mod tests {
 
     #[test]
     fn config_names_map_to_sources() {
-        assert_eq!(resolve_source("default_output", "spk", "mic").as_deref(), Some("spk.monitor"));
-        assert_eq!(resolve_source("default_input", "spk", "mic").as_deref(), Some("mic"));
-        assert_eq!(resolve_source("device:foo.monitor", "spk", "mic").as_deref(), Some("foo.monitor"));
+        assert_eq!(
+            resolve_source("default_output", "spk", "mic").as_deref(),
+            Some("spk.monitor")
+        );
+        assert_eq!(
+            resolve_source("default_input", "spk", "mic").as_deref(),
+            Some("mic")
+        );
+        assert_eq!(
+            resolve_source("device:foo.monitor", "spk", "mic").as_deref(),
+            Some("foo.monitor")
+        );
         assert_eq!(resolve_source("bar", "spk", "mic").as_deref(), Some("bar"));
         assert_eq!(resolve_source("app:firefox", "spk", "mic"), None);
         assert_eq!(resolve_source("app-inverse:x", "spk", "mic"), None);
-        assert_eq!(resolve_source("default_output|default_input", "spk", "mic"), None);
+        assert_eq!(
+            resolve_source("default_output|default_input", "spk", "mic"),
+            None
+        );
         assert!(plain_name("alsa_input.usb-X.analog-stereo"));
         assert!(!plain_name("my mic") && !plain_name("it's") && !plain_name(""));
     }
@@ -319,7 +375,14 @@ mod tests {
     fn modules_are_parsed_and_leftovers_found() {
         let mods = parse_modules(MODULES);
         assert_eq!(mods.len(), 7);
-        assert_eq!(mods[1], Module { id: 536870915, name: "module-stream-restore".into(), args: String::new() });
+        assert_eq!(
+            mods[1],
+            Module {
+                id: 536870915,
+                name: "module-stream-restore".into(),
+                args: String::new()
+            }
+        );
         // loopbacks first, the sink last; other sinks and loopbacks are not ours
         assert_eq!(leftovers(&mods), [536870917, 536870918, 536870916]);
         assert!(leftovers(&parse_modules("")).is_empty());
@@ -352,9 +415,21 @@ Sink Input #2572
         assert_eq!(
             inputs,
             [
-                SinkInput { id: 1093, owner: None, muted: false },
-                SinkInput { id: 2568, owner: Some(536870917), muted: true },
-                SinkInput { id: 2572, owner: Some(536870918), muted: false },
+                SinkInput {
+                    id: 1093,
+                    owner: None,
+                    muted: false
+                },
+                SinkInput {
+                    id: 2568,
+                    owner: Some(536870917),
+                    muted: true
+                },
+                SinkInput {
+                    id: 2572,
+                    owner: Some(536870918),
+                    muted: false
+                },
             ]
         );
         assert!(parse_sink_inputs("").is_empty());
@@ -367,7 +442,12 @@ Sink Input #2572
     #[test]
     #[ignore]
     fn routing_real() {
-        let defaults = || (pactl_str(&["get-default-sink"]).unwrap(), pactl_str(&["get-default-source"]).unwrap());
+        let defaults = || {
+            (
+                pactl_str(&["get-default-sink"]).unwrap(),
+                pactl_str(&["get-default-source"]).unwrap(),
+            )
+        };
         let before = defaults();
         let route = setup("default_input", "default_output", true, false).unwrap();
         assert!(route.live && route.sink_module != 0);

@@ -91,7 +91,8 @@ text_dim = "#f5f5f796"        # Cancel, disabled icons
 hover = "#ffffff1e"           # button under the pointer
 selection_border = "#ffffff"
 dim = 0.4                     # 0..1, how dark it gets outside the selection
-radius = 10                   # panel corner radius, logical px
+panel_radius = 10             # corner radius of panels (label, toolbars, menus, tooltips), logical px; 0 = square
+radius = 6                    # corner radius of items inside panels (buttons, toggles, chips), logical px; 0 = square
 font = "sans-serif:weight=medium"   # fontconfig pattern (see `fc-match`)
 font_size = 13                # logical px
 shadow = true                 # soft drop shadows under panels

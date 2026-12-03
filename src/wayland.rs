@@ -39,11 +39,16 @@ use smithay_client_toolkit::{
     seat::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager},
+        pointer::{
+            PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager,
+        },
     },
     shell::{
         WaylandSurface,
-        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
     },
     shm::{
         Shm, ShmHandler,
@@ -51,9 +56,9 @@ use smithay_client_toolkit::{
     },
 };
 
+use crate::config::Style;
 use crate::draw::{self, Stroke, Tool};
 use crate::image::{Image, Rect, Shot};
-use crate::config::Style;
 use crate::paint::{Box2, Canvas, Color, Font};
 use crate::ui::{self, Action, Cursor, Editor, Handle, Item, Key, Layout, Mods, Outcome, RectF};
 
@@ -149,13 +154,20 @@ pub struct Session {
 }
 
 fn output_name(info: &OutputInfo) -> String {
-    info.name.clone().unwrap_or_else(|| format!("output-{}", info.id))
+    info.name
+        .clone()
+        .unwrap_or_else(|| format!("output-{}", info.id))
 }
 
 fn logical_rect(info: &OutputInfo) -> Rect {
     let (x, y) = info.logical_position.unwrap_or(info.location);
     let (w, h) = info.logical_size.unwrap_or_else(|| {
-        let mode = info.modes.iter().find(|m| m.current).map(|m| m.dimensions).unwrap_or((0, 0));
+        let mode = info
+            .modes
+            .iter()
+            .find(|m| m.current)
+            .map(|m| m.dimensions)
+            .unwrap_or((0, 0));
         let s = info.scale_factor.max(1);
         (mode.0 / s, mode.1 / s)
     });
@@ -165,7 +177,8 @@ fn logical_rect(info: &OutputInfo) -> Rect {
 impl Session {
     pub fn connect() -> Result<Self> {
         let conn = Connection::connect_to_env().context("connecting to the Wayland display")?;
-        let (globals, mut queue) = registry_queue_init::<App>(&conn).context("reading Wayland globals")?;
+        let (globals, mut queue) =
+            registry_queue_init::<App>(&conn).context("reading Wayland globals")?;
         let qh = queue.handle();
 
         let screencopy = globals
@@ -181,10 +194,13 @@ impl Session {
             output_state: OutputState::new(&globals, &qh),
             seat_state: SeatState::new(&globals, &qh),
             shm: Shm::bind(&globals, &qh).context("wl_shm is not available")?,
-            compositor: CompositorState::bind(&globals, &qh).context("wl_compositor is not available")?,
+            compositor: CompositorState::bind(&globals, &qh)
+                .context("wl_compositor is not available")?,
             layer_shell: LayerShell::bind(&globals, &qh).ok(),
             screencopy,
-            viewporter: globals.bind::<WpViewporter, App, Global>(&qh, 1..=1, Global).ok(),
+            viewporter: globals
+                .bind::<WpViewporter, App, Global>(&qh, 1..=1, Global)
+                .ok(),
             cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
             capture_pool: None,
             draw_pool: None,
@@ -209,7 +225,11 @@ impl Session {
         WaylandSource::new(conn.clone(), queue)
             .insert(event_loop.handle())
             .map_err(|e| anyhow!("adding the Wayland connection to the event loop: {e}"))?;
-        Ok(Self { conn, event_loop, app })
+        Ok(Self {
+            conn,
+            event_loop,
+            app,
+        })
     }
 
     pub fn monitor_names(&self) -> Vec<String> {
@@ -227,7 +247,9 @@ impl Session {
         let app = &mut self.app;
 
         for output in app.output_state.outputs() {
-            let Some(info) = app.output_state.info(&output) else { continue };
+            let Some(info) = app.output_state.info(&output) else {
+                continue;
+            };
             let name = output_name(&info);
             if only.is_some_and(|n| n != name) {
                 continue;
@@ -236,7 +258,8 @@ impl Session {
                 eprintln!("noshot: {name} is rotated; rotated monitors are not handled yet");
             }
             let idx = app.captures.len();
-            app.screencopy.capture_output(cursor as i32, &output, &qh, FrameData(idx));
+            app.screencopy
+                .capture_output(cursor as i32, &output, &qh, FrameData(idx));
             app.captures.push(Capture {
                 name,
                 logical: logical_rect(&info),
@@ -258,8 +281,15 @@ impl Session {
         }
 
         for cap in std::mem::take(&mut self.app.captures) {
-            let image = cap.result.expect("loop above").map_err(|e| anyhow!("capturing {}: {e}", cap.name))?;
-            self.app.shots.push(Shot { name: cap.name, logical: cap.logical, image });
+            let image = cap
+                .result
+                .expect("loop above")
+                .map_err(|e| anyhow!("capturing {}: {e}", cap.name))?;
+            self.app.shots.push(Shot {
+                name: cap.name,
+                logical: cap.logical,
+                image,
+            });
         }
         Ok(&self.app.shots)
     }
@@ -272,34 +302,63 @@ impl Session {
     /// with it. `None` when they cancel. With `instant`, letting go of the
     /// first drag finishes straight away. `windows` (topmost first) are what a
     /// click snaps to.
-    pub fn select(&mut self, windows: Vec<Rect>, instant: bool, edit: Option<Tool>, style: &Style) -> Result<Option<(Rect, Action, Vec<Stroke>)>> {
+    pub fn select(
+        &mut self,
+        windows: Vec<Rect>,
+        instant: bool,
+        edit: Option<Tool>,
+        style: &Style,
+    ) -> Result<Option<(Rect, Action, Vec<Stroke>)>> {
         let qh = self.app.qh.clone();
         let app = &mut self.app;
         app.font = Font::load(&style.font, style.font_size);
         app.style = style.clone();
-        app.editor = Some(Editor::new(
-            app.shots.iter().map(|s| ui::Monitor { rect: s.logical, scale: s.scale() }).collect(),
-            windows,
-            instant,
-        ).with_start_tool(edit));
-        let layer_shell = app.layer_shell.as_ref().ok_or_else(|| anyhow!("the compositor has no layer-shell"))?;
+        app.editor = Some(
+            Editor::new(
+                app.shots
+                    .iter()
+                    .map(|s| ui::Monitor {
+                        rect: s.logical,
+                        scale: s.scale(),
+                    })
+                    .collect(),
+                windows,
+                instant,
+            )
+            .with_start_tool(edit),
+        );
+        let layer_shell = app
+            .layer_shell
+            .as_ref()
+            .ok_or_else(|| anyhow!("the compositor has no layer-shell"))?;
 
         let outputs: Vec<_> = app.output_state.outputs().collect();
         for (i, shot) in app.shots.iter().enumerate() {
             let output = outputs.iter().find(|o| {
-                app.output_state.info(o).is_some_and(|info| output_name(&info) == shot.name)
+                app.output_state
+                    .info(o)
+                    .is_some_and(|info| output_name(&info) == shot.name)
             });
             let Some(output) = output else { continue };
 
             let surface = app.compositor.create_surface(&qh);
-            let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("noshot"), Some(output));
+            let layer = layer_shell.create_layer_surface(
+                &qh,
+                surface,
+                Layer::Overlay,
+                Some("noshot"),
+                Some(output),
+            );
             layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
             layer.set_exclusive_zone(-1);
             layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
             layer.set_size(0, 0);
             layer.commit();
 
-            let viewport = app.viewporter.as_ref().map(|v| v.get_viewport(layer.wl_surface(), &qh, Global));
+            let viewport = app
+                .viewporter
+                .as_ref()
+                .map(|v| v.get_viewport(layer.wl_surface(), &qh, Global));
 
             let keep = brightness(style);
             let mut dimmed = shot.image.data.clone();
@@ -325,7 +384,12 @@ impl Session {
             bail!("no overlay could be placed on any monitor");
         }
 
-        while self.app.editor.as_ref().is_some_and(|e| e.outcome == Outcome::Pending) {
+        while self
+            .app
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.outcome == Outcome::Pending)
+        {
             self.event_loop.dispatch(None, &mut self.app)?;
         }
 
@@ -373,7 +437,9 @@ fn to_shape(c: Cursor) -> Shape {
 
 impl App {
     fn overlay_at(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
-        self.overlays.iter().position(|o| o.layer.wl_surface() == surface)
+        self.overlays
+            .iter()
+            .position(|o| o.layer.wl_surface() == surface)
     }
 
     /// After anything the editor did: redraw the overlays its old or new
@@ -389,7 +455,11 @@ impl App {
         };
         if let Some(area) = area {
             for i in 0..self.overlays.len() {
-                if self.shots[self.overlays[i].shot].logical.intersect(&area).is_some() {
+                if self.shots[self.overlays[i].shot]
+                    .logical
+                    .intersect(&area)
+                    .is_some()
+                {
                     self.overlays[i].dirty = true;
                     self.maybe_draw(i, qh);
                 }
@@ -417,7 +487,13 @@ impl App {
             Keysym::s | Keysym::S if self.mods.ctrl => Key::Save,
             Keysym::f | Keysym::F if self.mods.ctrl => Key::Search,
             Keysym::t | Keysym::T if self.mods.ctrl => Key::Text,
-            Keysym::z | Keysym::Z if self.mods.ctrl => if self.mods.shift { Key::Redo } else { Key::Undo },
+            Keysym::z | Keysym::Z if self.mods.ctrl => {
+                if self.mods.shift {
+                    Key::Redo
+                } else {
+                    Key::Undo
+                }
+            }
             Keysym::y | Keysym::Y if self.mods.ctrl => Key::Redo,
             Keysym::p | Keysym::P if !self.mods.ctrl => Key::Tool(Tool::Pen),
             Keysym::a | Keysym::A if !self.mods.ctrl => Key::Tool(Tool::Arrow),
@@ -436,7 +512,9 @@ impl App {
     /// A held key fired again (from SCTK's repeat timer). Uses the modifiers
     /// as they are now, so letting go of Shift mid-hold switches to moving.
     fn repeat(&mut self, event: KeyEvent) {
-        let Some(key) = self.key_for(event.keysym) else { return };
+        let Some(key) = self.key_for(event.keysym) else {
+            return;
+        };
         if let Some(e) = &mut self.editor {
             e.repeat_key(key, self.mods);
             let qh = self.qh.clone();
@@ -470,11 +548,19 @@ impl App {
 
         let pool = match &mut self.draw_pool {
             Some(p) => p,
-            None => self.draw_pool.insert(SlotPool::new(stride * h as usize, &self.shm)?),
+            None => self
+                .draw_pool
+                .insert(SlotPool::new(stride * h as usize, &self.shm)?),
         };
-        let (buffer, data) = pool.create_buffer(w as i32, h as i32, stride as i32, wl_shm::Format::Argb8888)?;
+        let (buffer, data) =
+            pool.create_buffer(w as i32, h as i32, stride as i32, wl_shm::Format::Argb8888)?;
         data.copy_from_slice(&overlay.dimmed);
-        let mut canvas = Canvas { data, width: w as usize, height: h as usize, translucent: false };
+        let mut canvas = Canvas {
+            data,
+            width: w as usize,
+            height: h as usize,
+            translucent: false,
+        };
         paint_layout(&mut canvas, shot, &layout, self.font.as_ref(), &self.style);
 
         let overlay = &mut self.overlays[i];
@@ -494,7 +580,13 @@ impl App {
 }
 
 /// Paint the editor's layout onto one monitor's (already dimmed) frame.
-fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<&Font>, style: &Style) {
+fn paint_layout(
+    canvas: &mut Canvas,
+    shot: &Shot,
+    layout: &Layout,
+    font: Option<&Font>,
+    style: &Style,
+) {
     let scale = shot.scale();
     let (ox, oy) = (shot.logical.x as f64, shot.logical.y as f64);
     let to_box = |r: RectF| Box2 {
@@ -529,17 +621,34 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
 
         // drawings, clipped to the selection (what is outside it is cropped
         // anyway), under the border so pixelate can't smear it
-        draw::render(canvas, layout.strokes.iter().chain(layout.live.as_ref()), (ox, oy), scale, part);
+        draw::render(
+            canvas,
+            layout.strokes.iter().chain(layout.live.as_ref()),
+            (ox, oy),
+            scale,
+            part,
+        );
 
         // a border just inside each edge of the selection that lies on this
         // monitor, with a dark hairline inside it so it shows on white too
         let t = ((1.5 * scale).round() as usize).max(1);
         let hair = ((scale).round() as usize).max(1);
-        let sides = [sel.x == part.x, sel.y == part.y, sel.right() == part.right(), sel.bottom() == part.bottom()];
+        let sides = [
+            sel.x == part.x,
+            sel.y == part.y,
+            sel.right() == part.right(),
+            sel.bottom() == part.bottom(),
+        ];
         let ring = |canvas: &mut Canvas, inset: usize, t: usize, c: Color| {
             let [l, tp, r, b] = sides;
-            let (bx0, bx1) = (x0 + if l { inset } else { 0 }, x1.saturating_sub(if r { inset } else { 0 }));
-            let (by0, by1) = (y0 + if tp { inset } else { 0 }, y1.saturating_sub(if b { inset } else { 0 }));
+            let (bx0, bx1) = (
+                x0 + if l { inset } else { 0 },
+                x1.saturating_sub(if r { inset } else { 0 }),
+            );
+            let (by0, by1) = (
+                y0 + if tp { inset } else { 0 },
+                y1.saturating_sub(if b { inset } else { 0 }),
+            );
             if bx0 >= bx1 || by0 >= by1 {
                 return;
             }
@@ -547,15 +656,34 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
                 canvas.fill((bx0, by0, bx1, (by0 + t).min(by1)), c);
             }
             if b {
-                canvas.fill((bx0, by1.saturating_sub(t).max(by0 + if tp { t } else { 0 }), bx1, by1), c);
+                canvas.fill(
+                    (
+                        bx0,
+                        by1.saturating_sub(t).max(by0 + if tp { t } else { 0 }),
+                        bx1,
+                        by1,
+                    ),
+                    c,
+                );
             }
-            let (ya, yb) = (by0 + if tp { t } else { 0 }, by1.saturating_sub(if b { t } else { 0 }));
+            let (ya, yb) = (
+                by0 + if tp { t } else { 0 },
+                by1.saturating_sub(if b { t } else { 0 }),
+            );
             if ya < yb {
                 if l {
                     canvas.fill((bx0, ya, (bx0 + t).min(bx1), yb), c);
                 }
                 if r {
-                    canvas.fill((bx1.saturating_sub(t).max(bx0 + if l { t } else { 0 }), ya, bx1, yb), c);
+                    canvas.fill(
+                        (
+                            bx1.saturating_sub(t).max(bx0 + if l { t } else { 0 }),
+                            ya,
+                            bx1,
+                            yb,
+                        ),
+                        c,
+                    );
                 }
             }
         };
@@ -576,9 +704,9 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
         }
     }
 
-    let big = style.radius * s;
-    let small = (big - 4.0 * s).max(3.0 * s);
-    let tip_radius = (big * 0.75).max(3.0 * s);
+    let big = style.panel_radius * s;
+    let small = style.radius * s;
+    let tip_radius = big * 0.75;
 
     let panel = |canvas: &mut Canvas, b: Box2, radius: f32| {
         if style.shadow {
@@ -594,7 +722,14 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
         if let Some(font) = font {
             let tw = font.measure(text, text_px);
             let baseline = b.y + (b.h + font.cap_height(text_px)) / 2.0;
-            canvas.text(font, text, b.x + (b.w - tw) / 2.0, baseline.round(), text_px, c);
+            canvas.text(
+                font,
+                text,
+                b.x + (b.w - tw) / 2.0,
+                baseline.round(),
+                text_px,
+                c,
+            );
         }
     };
     let pressed = style.hover.fade(2.2);
@@ -614,9 +749,21 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
                 _ => false,
             };
             if tb.pressed == Some(i) {
-                canvas.rounded_rect(b, small, if active { style.accent.mix(Color::BLACK, 0.2) } else { pressed });
+                canvas.rounded_rect(
+                    b,
+                    small,
+                    if active {
+                        style.accent.mix(Color::BLACK, 0.2)
+                    } else {
+                        pressed
+                    },
+                );
             } else if active {
-                let c = if tb.hover == Some(i) { style.accent.mix(Color::WHITE, 0.12) } else { style.accent };
+                let c = if tb.hover == Some(i) {
+                    style.accent.mix(Color::WHITE, 0.12)
+                } else {
+                    style.accent
+                };
                 canvas.rounded_rect(b, small, c);
             } else if tb.hover == Some(i) {
                 canvas.rounded_rect(b, small, style.hover);
@@ -655,7 +802,11 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
             } else if over {
                 canvas.rounded_rect(b, small, style.hover);
             }
-            let ink = if primary || action.is_some() || over || down { style.text } else { style.text_dim };
+            let ink = if primary || action.is_some() || over || down {
+                style.text
+            } else {
+                style.text_dim
+            };
             centred_text(canvas, b, label, ink);
         }
     }
@@ -663,12 +814,24 @@ fn paint_layout(canvas: &mut Canvas, shot: &Shot, layout: &Layout, font: Option<
 
 /// A toolbar button's picture, drawn into its box `b` (physical px; `s` is
 /// the scale). `color` is the selected palette entry.
-fn paint_icon(canvas: &mut Canvas, item: Item, b: Box2, s: f32, color: usize, enabled: bool, style: &Style) {
+fn paint_icon(
+    canvas: &mut Canvas,
+    item: Item,
+    b: Box2,
+    s: f32,
+    color: usize,
+    enabled: bool,
+    style: &Style,
+) {
     let all = (0, 0, canvas.width, canvas.height);
     let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
     // icon coordinates: logical px from the centre
     let at = |x: f32, y: f32| (cx + x * s, cy + y * s);
-    let ink = if enabled { style.text } else { style.text_dim.fade(0.55) };
+    let ink = if enabled {
+        style.text
+    } else {
+        style.text_dim.fade(0.55)
+    };
     let line = 1.8 * s;
     match item {
         Item::Tool(Tool::Pen) => {
@@ -685,19 +848,39 @@ fn paint_icon(canvas: &mut Canvas, item: Item, b: Box2, s: f32, color: usize, en
             canvas.triangle([at(7.0, -7.0), at(-0.5, -4.5), at(4.5, 0.5)], ink, all);
         }
         Item::Tool(Tool::Rect) => {
-            let ring = [at(-7.0, -5.0), at(7.0, -5.0), at(7.0, 5.0), at(-7.0, 5.0), at(-7.0, -5.0)];
+            let ring = [
+                at(-7.0, -5.0),
+                at(7.0, -5.0),
+                at(7.0, 5.0),
+                at(-7.0, 5.0),
+                at(-7.0, -5.0),
+            ];
             canvas.polyline(&ring, line, ink, all);
         }
         Item::Tool(Tool::Marker) => {
             let c = draw::PALETTE[draw::DEFAULT_COLOR + 1]; // yellow, like a highlighter
-            canvas.polyline(&[at(-6.0, 3.0), at(6.0, -3.0)], 6.0 * s, Color(c.0, c.1, c.2, if enabled { 150 } else { 60 }), all);
+            canvas.polyline(
+                &[at(-6.0, 3.0), at(6.0, -3.0)],
+                6.0 * s,
+                Color(c.0, c.1, c.2, if enabled { 150 } else { 60 }),
+                all,
+            );
         }
         Item::Tool(Tool::Pixelate) => {
             for (row, y) in [-6.0, -2.0, 2.0].into_iter().enumerate() {
                 for (col, x) in [-6.0, -2.0, 2.0].into_iter().enumerate() {
                     let a = if (row + col) % 2 == 0 { 230 } else { 90 };
                     let (px, py) = at(x, y);
-                    canvas.rounded_rect(Box2 { x: px, y: py, w: 4.0 * s, h: 4.0 * s }, 0.0, style.text.fade(a as f32 / 255.0));
+                    canvas.rounded_rect(
+                        Box2 {
+                            x: px,
+                            y: py,
+                            w: 4.0 * s,
+                            h: 4.0 * s,
+                        },
+                        0.0,
+                        style.text.fade(a as f32 / 255.0),
+                    );
                 }
             }
         }
@@ -731,16 +914,29 @@ fn convert(src: &[u8], offer: Offer, y_invert: bool) -> Image {
     let mut img = Image::new(offer.width, offer.height);
     let out_stride = img.stride();
     for row in 0..offer.height as usize {
-        let src_row = if y_invert { offer.height as usize - 1 - row } else { row };
+        let src_row = if y_invert {
+            offer.height as usize - 1 - row
+        } else {
+            row
+        };
         let s = &src[src_row * offer.stride as usize..][..offer.width as usize * 4];
         let d = &mut img.data[row * out_stride..][..out_stride];
-        for (sp, dp) in s.as_chunks::<4>().0.iter().zip(d.as_chunks_mut::<4>().0.iter_mut()) {
+        for (sp, dp) in s
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(d.as_chunks_mut::<4>().0.iter_mut())
+        {
             let (b, g, r) = match offer.format {
                 Xrgb8888 | Argb8888 => (sp[0], sp[1], sp[2]),
                 Xbgr8888 | Abgr8888 => (sp[2], sp[1], sp[0]),
                 Xrgb2101010 | Argb2101010 | Xbgr2101010 | Abgr2101010 => {
                     let v = u32::from_le_bytes([sp[0], sp[1], sp[2], sp[3]]);
-                    let (lo, mid, hi) = ((v & 0x3ff) >> 2, ((v >> 10) & 0x3ff) >> 2, ((v >> 20) & 0x3ff) >> 2);
+                    let (lo, mid, hi) = (
+                        (v & 0x3ff) >> 2,
+                        ((v >> 10) & 0x3ff) >> 2,
+                        ((v >> 20) & 0x3ff) >> 2,
+                    );
                     if matches!(offer.format, Xrgb2101010 | Argb2101010) {
                         (lo as u8, mid as u8, hi as u8)
                     } else {
@@ -768,8 +964,14 @@ struct FrameData(usize);
 impl FrameData {
     fn start_copy(&self, app: &mut App, frame: &ZwlrScreencopyFrameV1) {
         let cap = &mut app.captures[self.0];
-        let Some(offer) = FORMATS.iter().find_map(|f| cap.offers.iter().find(|o| o.format == *f).copied()) else {
-            cap.result = Some(Err(format!("no readable pixel format among {:?}", cap.offers)));
+        let Some(offer) = FORMATS
+            .iter()
+            .find_map(|f| cap.offers.iter().find(|o| o.format == *f).copied())
+        else {
+            cap.result = Some(Err(format!(
+                "no readable pixel format among {:?}",
+                cap.offers
+            )));
             frame.destroy();
             return;
         };
@@ -785,7 +987,12 @@ impl FrameData {
                 }
             },
         };
-        match pool.create_buffer(offer.width as i32, offer.height as i32, offer.stride as i32, offer.format) {
+        match pool.create_buffer(
+            offer.width as i32,
+            offer.height as i32,
+            offer.stride as i32,
+            offer.format,
+        ) {
             Ok((buffer, _)) => {
                 frame.copy(buffer.wl_buffer());
                 cap.buffer = Some((buffer, offer));
@@ -809,9 +1016,19 @@ impl Dispatch2<ZwlrScreencopyFrameV1, App> for FrameData {
     ) {
         use zwlr_screencopy_frame_v1::Event;
         match event {
-            Event::Buffer { format, width, height, stride } => {
+            Event::Buffer {
+                format,
+                width,
+                height,
+                stride,
+            } => {
                 if let Ok(format) = format.into_result() {
-                    app.captures[self.0].offers.push(Offer { format, width, height, stride });
+                    app.captures[self.0].offers.push(Offer {
+                        format,
+                        width,
+                        height,
+                        stride,
+                    });
                 }
                 // before v3 there is exactly one offer and no buffer_done
                 if frame.version() < 3 {
@@ -821,11 +1038,16 @@ impl Dispatch2<ZwlrScreencopyFrameV1, App> for FrameData {
             Event::BufferDone => self.start_copy(app, frame),
             Event::Flags { flags } => {
                 if let Ok(flags) = flags.into_result() {
-                    app.captures[self.0].y_invert = flags.contains(zwlr_screencopy_frame_v1::Flags::YInvert);
+                    app.captures[self.0].y_invert =
+                        flags.contains(zwlr_screencopy_frame_v1::Flags::YInvert);
                 }
             }
             Event::Ready { .. } => {
-                let App { captures, capture_pool, .. } = app;
+                let App {
+                    captures,
+                    capture_pool,
+                    ..
+                } = app;
                 let cap = &mut captures[self.0];
                 let result = match (cap.buffer.take(), capture_pool.as_mut()) {
                     (Some((buffer, offer)), Some(pool)) => match buffer.canvas(pool) {
@@ -838,7 +1060,8 @@ impl Dispatch2<ZwlrScreencopyFrameV1, App> for FrameData {
                 frame.destroy();
             }
             Event::Failed => {
-                app.captures[self.0].result = Some(Err("the compositor refused the capture".to_string()));
+                app.captures[self.0].result =
+                    Some(Err("the compositor refused the capture".to_string()));
                 frame.destroy();
             }
             _ => {}
@@ -847,7 +1070,14 @@ impl Dispatch2<ZwlrScreencopyFrameV1, App> for FrameData {
 }
 
 impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: i32,
+    ) {
+    }
 
     fn transform_changed(
         &mut self,
@@ -858,17 +1088,35 @@ impl CompositorHandler for App {
     ) {
     }
 
-    fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
+    fn frame(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
         if let Some(i) = self.overlay_at(surface) {
             self.overlays[i].frame_pending = false;
             self.maybe_draw(i, qh);
         }
     }
 
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
     }
 
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
     }
 }
 
@@ -899,7 +1147,9 @@ impl LayerShellHandler for App {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        let Some(i) = self.overlay_at(layer.wl_surface()) else { return };
+        let Some(i) = self.overlay_at(layer.wl_surface()) else {
+            return;
+        };
         let o = &mut self.overlays[i];
         if configure.new_size.0 > 0 && configure.new_size.1 > 0 {
             o.size = configure.new_size;
@@ -918,27 +1168,51 @@ impl SeatHandler for App {
 
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
 
-    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
-            let repeat = Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, event: KeyEvent| app.repeat(event));
-            self.keyboard = self.seat_state.get_keyboard_with_repeat(qh, &seat, None, self.loop_handle.clone(), repeat).ok();
+            let repeat = Box::new(
+                |app: &mut App, _: &wl_keyboard::WlKeyboard, event: KeyEvent| app.repeat(event),
+            );
+            self.keyboard = self
+                .seat_state
+                .get_keyboard_with_repeat(qh, &seat, None, self.loop_handle.clone(), repeat)
+                .ok();
         }
-        if capability == Capability::Pointer && self.pointer.is_none()
-            && let Ok(pointer) = self.seat_state.get_pointer(qh, &seat) {
-                self.pointer_shape = self.cursor_shape.as_ref().map(|m| m.get_shape_device(&pointer, qh));
-                self.pointer = Some(pointer);
-            }
+        if capability == Capability::Pointer
+            && self.pointer.is_none()
+            && let Ok(pointer) = self.seat_state.get_pointer(qh, &seat)
+        {
+            self.pointer_shape = self
+                .cursor_shape
+                .as_ref()
+                .map(|m| m.get_shape_device(&pointer, qh));
+            self.pointer = Some(pointer);
+        }
     }
 
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
         if capability == Capability::Keyboard
-            && let Some(k) = self.keyboard.take() {
-                k.release();
-            }
+            && let Some(k) = self.keyboard.take()
+        {
+            k.release();
+        }
         if capability == Capability::Pointer
-            && let Some(p) = self.pointer.take() {
-                p.release();
-            }
+            && let Some(p) = self.pointer.take()
+        {
+            p.release();
+        }
     }
 
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
@@ -957,19 +1231,52 @@ impl KeyboardHandler for App {
     ) {
     }
 
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
 
-    fn press_key(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
-        let Some(key) = self.key_for(event.keysym) else { return };
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        let Some(key) = self.key_for(event.keysym) else {
+            return;
+        };
         if let Some(e) = &mut self.editor {
             e.key(key, self.mods);
             self.editor_changed(qh);
         }
     }
 
-    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
 
-    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
 
     fn update_modifiers(
         &mut self,
@@ -981,18 +1288,34 @@ impl KeyboardHandler for App {
         _: RawModifiers,
         _: u32,
     ) {
-        self.mods = Mods { shift: modifiers.shift, ctrl: modifiers.ctrl };
+        self.mods = Mods {
+            shift: modifiers.shift,
+            ctrl: modifiers.ctrl,
+        };
     }
 }
 
 impl PointerHandler for App {
-    fn pointer_frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
         for event in events {
-            let Some(i) = self.overlay_at(&event.surface) else { continue };
+            let Some(i) = self.overlay_at(&event.surface) else {
+                continue;
+            };
             let origin = self.shots[self.overlays[i].shot].logical;
-            let pos = (origin.x as f64 + event.position.0, origin.y as f64 + event.position.1);
+            let pos = (
+                origin.x as f64 + event.position.0,
+                origin.y as f64 + event.position.1,
+            );
             let font = self.font.as_ref();
-            let Some(editor) = self.editor.as_mut() else { continue };
+            let Some(editor) = self.editor.as_mut() else {
+                continue;
+            };
 
             match event.kind {
                 PointerEventKind::Enter { serial } => {
@@ -1001,9 +1324,17 @@ impl PointerHandler for App {
                     editor.motion(pos);
                 }
                 PointerEventKind::Motion { .. } => editor.motion(pos),
-                PointerEventKind::Press { button: BTN_LEFT, time, .. } => editor.press(pos, time, font),
-                PointerEventKind::Release { button: BTN_LEFT, .. } => editor.release(pos, font),
-                PointerEventKind::Press { button: BTN_RIGHT, .. } => editor.cancel(),
+                PointerEventKind::Press {
+                    button: BTN_LEFT,
+                    time,
+                    ..
+                } => editor.press(pos, time, font),
+                PointerEventKind::Release {
+                    button: BTN_LEFT, ..
+                } => editor.release(pos, font),
+                PointerEventKind::Press {
+                    button: BTN_RIGHT, ..
+                } => editor.cancel(),
                 _ => continue,
             }
             self.editor_changed(qh);
@@ -1037,31 +1368,55 @@ mod preview {
     #[test]
     #[ignore]
     fn render_overlay_preview() {
-        let (Ok(input), Ok(output)) = (std::env::var("NOSHOT_PREVIEW_IN"), std::env::var("NOSHOT_PREVIEW_OUT")) else {
+        let (Ok(input), Ok(output)) = (
+            std::env::var("NOSHOT_PREVIEW_IN"),
+            std::env::var("NOSHOT_PREVIEW_OUT"),
+        ) else {
             return;
         };
-        let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(input).unwrap()));
+        let decoder =
+            png::Decoder::new(std::io::BufReader::new(std::fs::File::open(input).unwrap()));
         let mut reader = decoder.read_info().unwrap();
         let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut rgba).unwrap();
         let mut image = Image::new(info.width, info.height);
-        for (d, s) in image.data.as_chunks_mut::<4>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {
+        for (d, s) in image
+            .data
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(rgba.as_chunks::<4>().0)
+        {
             *d = [s[2], s[1], s[0], 255];
         }
-        let shot = Shot { name: "test".into(), logical: Rect::new(0, 0, info.width as i32, info.height as i32), image };
+        let shot = Shot {
+            name: "test".into(),
+            logical: Rect::new(0, 0, info.width as i32, info.height as i32),
+            image,
+        };
 
         // NOSHOT_PREVIEW_STYLE=file.toml: a config file whose [style] to use
         let style = match std::env::var("NOSHOT_PREVIEW_STYLE") {
-            Ok(path) => crate::config::load(Some(std::path::Path::new(&path))).unwrap().style,
+            Ok(path) => {
+                crate::config::load(Some(std::path::Path::new(&path)))
+                    .unwrap()
+                    .style
+            }
             Err(_) => Style::default(),
         };
         let font = Font::load(&style.font, style.font_size);
-        let monitors = vec![ui::Monitor { rect: shot.logical, scale: 1.0 }];
+        let monitors = vec![ui::Monitor {
+            rect: shot.logical,
+            scale: 1.0,
+        }];
         // NOSHOT_PREVIEW_HOVER=x,y: no selection, the pointer over a live
         // Hyprland window instead (x,y are global; the capture sits at 0,0)
         let hover = std::env::var("NOSHOT_PREVIEW_HOVER").ok().map(|v| {
             let (x, y) = v.split_once(',').expect("x,y");
-            (x.trim().parse::<f64>().unwrap(), y.trim().parse::<f64>().unwrap())
+            (
+                x.trim().parse::<f64>().unwrap(),
+                y.trim().parse::<f64>().unwrap(),
+            )
         });
         let layout = if let Some(p) = hover {
             let mut editor = Editor::new(monitors, crate::hyprland::windows().unwrap(), false);
@@ -1085,17 +1440,44 @@ mod preview {
                     editor.release(*pts.last().unwrap(), font.as_ref());
                     editor.key(Key::Tool(tool), m);
                 };
-                let wave: Vec<_> = (0..60).map(|i| (450.0 + i as f64 * 6.0, 380.0 + (i as f64 * 0.3).sin() * 30.0)).collect();
+                let wave: Vec<_> = (0..60)
+                    .map(|i| {
+                        (
+                            450.0 + i as f64 * 6.0,
+                            380.0 + (i as f64 * 0.3).sin() * 30.0,
+                        )
+                    })
+                    .collect();
                 stroke(&mut editor, Tool::Pen, 0, &wave);
-                stroke(&mut editor, Tool::Arrow, 2, &[(500.0, 650.0), (760.0, 470.0)]);
-                stroke(&mut editor, Tool::Rect, 3, &[(800.0, 340.0), (1020.0, 450.0)]);
+                stroke(
+                    &mut editor,
+                    Tool::Arrow,
+                    2,
+                    &[(500.0, 650.0), (760.0, 470.0)],
+                );
+                stroke(
+                    &mut editor,
+                    Tool::Rect,
+                    3,
+                    &[(800.0, 340.0), (1020.0, 450.0)],
+                );
                 // a looping scribble: the overlap must not darken
                 let scribble: Vec<_> = (0..80)
-                    .map(|i| (480.0 + i as f64 * 5.0, 560.0 + (i as f64 * 0.5).sin() * 25.0))
+                    .map(|i| {
+                        (
+                            480.0 + i as f64 * 5.0,
+                            560.0 + (i as f64 * 0.5).sin() * 25.0,
+                        )
+                    })
                     .chain([(880.0, 560.0), (480.0, 575.0)])
                     .collect();
                 stroke(&mut editor, Tool::Marker, 1, &scribble);
-                stroke(&mut editor, Tool::Pixelate, 0, &[(800.0, 500.0), (1060.0, 690.0)]);
+                stroke(
+                    &mut editor,
+                    Tool::Pixelate,
+                    0,
+                    &[(800.0, 500.0), (1060.0, 690.0)],
+                );
                 editor.key(Key::Tool(Tool::Arrow), m);
                 editor.key(Key::Color(4), m);
             }
@@ -1117,9 +1499,18 @@ mod preview {
                 *c = ((*c as u16 * brightness(&style)) >> 8) as u8;
             }
         }
-        let mut canvas = Canvas { data: &mut data, width: info.width as usize, height: info.height as usize, translucent: false };
+        let mut canvas = Canvas {
+            data: &mut data,
+            width: info.width as usize,
+            height: info.height as usize,
+            translucent: false,
+        };
         paint_layout(&mut canvas, &shot, &layout, font.as_ref(), &style);
-        let out = Image { width: info.width, height: info.height, data };
+        let out = Image {
+            width: info.width,
+            height: info.height,
+            data,
+        };
         std::fs::write(output, out.to_png().unwrap()).unwrap();
     }
 }

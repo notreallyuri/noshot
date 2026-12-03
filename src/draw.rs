@@ -73,7 +73,11 @@ pub struct Stroke {
 
 impl Stroke {
     pub fn new(tool: Tool, color: usize, at: (f64, f64)) -> Self {
-        Self { tool, color, points: vec![at] }
+        Self {
+            tool,
+            color,
+            points: vec![at],
+        }
     }
 
     pub fn extend(&mut self, p: (f64, f64)) {
@@ -115,7 +119,11 @@ impl Stroke {
 
     fn paint(&self) -> Color {
         let c = PALETTE[self.color.min(PALETTE.len() - 1)];
-        if self.tool == Tool::Marker { Color(c.0, c.1, c.2, MARKER_ALPHA) } else { c }
+        if self.tool == Tool::Marker {
+            Color(c.0, c.1, c.2, MARKER_ALPHA)
+        } else {
+            c
+        }
     }
 }
 
@@ -123,8 +131,16 @@ impl Stroke {
 /// logical coordinates and which holds `scale` pixels per logical pixel.
 /// Nothing is drawn outside `clip` (logical): the selection. Pixelate reads
 /// the pixels already on the canvas, so it also pixelates earlier strokes.
-pub fn render<'a>(canvas: &mut Canvas, strokes: impl IntoIterator<Item = &'a Stroke>, origin: (f64, f64), scale: f64, clip: Rect) {
-    let to_px = |v: i32, o: f64, max: usize| (((v as f64 - o) * scale).round() as i64).clamp(0, max as i64) as usize;
+pub fn render<'a>(
+    canvas: &mut Canvas,
+    strokes: impl IntoIterator<Item = &'a Stroke>,
+    origin: (f64, f64),
+    scale: f64,
+    clip: Rect,
+) {
+    let to_px = |v: i32, o: f64, max: usize| {
+        (((v as f64 - o) * scale).round() as i64).clamp(0, max as i64) as usize
+    };
     let c: Clip = (
         to_px(clip.x, origin.0, canvas.width),
         to_px(clip.y, origin.1, canvas.height),
@@ -134,7 +150,12 @@ pub fn render<'a>(canvas: &mut Canvas, strokes: impl IntoIterator<Item = &'a Str
     if c.0 >= c.2 || c.1 >= c.3 {
         return;
     }
-    let pt = |p: (f64, f64)| (((p.0 - origin.0) * scale) as f32, ((p.1 - origin.1) * scale) as f32);
+    let pt = |p: (f64, f64)| {
+        (
+            ((p.0 - origin.0) * scale) as f32,
+            ((p.1 - origin.1) * scale) as f32,
+        )
+    };
     let s = scale as f32;
 
     for stroke in strokes {
@@ -159,8 +180,21 @@ pub fn render<'a>(canvas: &mut Canvas, strokes: impl IntoIterator<Item = &'a Str
                 let head = (w * 4.0).max(14.0 * s).min(len * 0.8);
                 let half = head * 0.5;
                 let base = (last.0 - ux * head, last.1 - uy * head);
-                canvas.polyline(&[first, (base.0 + ux * 1.0, base.1 + uy * 1.0)], w, color, c);
-                canvas.triangle([last, (base.0 - uy * half, base.1 + ux * half), (base.0 + uy * half, base.1 - ux * half)], color, c);
+                canvas.polyline(
+                    &[first, (base.0 + ux * 1.0, base.1 + uy * 1.0)],
+                    w,
+                    color,
+                    c,
+                );
+                canvas.triangle(
+                    [
+                        last,
+                        (base.0 - uy * half, base.1 + ux * half),
+                        (base.0 + uy * half, base.1 - ux * half),
+                    ],
+                    color,
+                    c,
+                );
             }
             Tool::Pixelate => {
                 let area: Clip = (
@@ -215,11 +249,22 @@ mod tests {
     #[test]
     fn render_is_clipped_and_scaled() {
         let mut data = canvas(40, 40);
-        let mut c = Canvas { data: &mut data, width: 40, height: 40, translucent: false };
+        let mut c = Canvas {
+            data: &mut data,
+            width: 40,
+            height: 40,
+            translucent: false,
+        };
         // canvas at global (100,100), 2 px per logical px; the clip is the left half
         let mut s = Stroke::new(Tool::Rect, 0, (102.0, 102.0));
         s.extend((118.0, 118.0));
-        render(&mut c, [&s], (100.0, 100.0), 2.0, Rect::new(100, 100, 10, 20));
+        render(
+            &mut c,
+            [&s],
+            (100.0, 100.0),
+            2.0,
+            Rect::new(100, 100, 10, 20),
+        );
         let red = |x: usize, y: usize| data[(y * 40 + x) * 4 + 2];
         assert!(red(4, 20) > 200, "left edge of the box, inside the clip");
         assert_eq!(red(36, 20), 0, "right edge is clipped away");
@@ -243,11 +288,37 @@ mod tests {
         let mut s = Stroke::new(Tool::Pixelate, 0, (25.0, 25.0));
         s.extend((45.0, 45.0));
         let clip = Rect::new(20, 20, 30, 30);
-        render(&mut Canvas { data: &mut a, width: 60, height: 60, translucent: false }, [&s], (0.0, 0.0), 1.0, clip);
-        render(&mut Canvas { data: &mut b, width: 30, height: 30, translucent: false }, [&s], (20.0, 20.0), 1.0, clip);
+        render(
+            &mut Canvas {
+                data: &mut a,
+                width: 60,
+                height: 60,
+                translucent: false,
+            },
+            [&s],
+            (0.0, 0.0),
+            1.0,
+            clip,
+        );
+        render(
+            &mut Canvas {
+                data: &mut b,
+                width: 30,
+                height: 30,
+                translucent: false,
+            },
+            [&s],
+            (20.0, 20.0),
+            1.0,
+            clip,
+        );
         for y in 25..45 {
             for x in 25..45 {
-                assert_eq!(a[(y * 60 + x) * 4], b[((y - 20) * 30 + (x - 20)) * 4], "at {x},{y}");
+                assert_eq!(
+                    a[(y * 60 + x) * 4],
+                    b[((y - 20) * 30 + (x - 20)) * 4],
+                    "at {x},{y}"
+                );
             }
         }
     }
@@ -255,7 +326,12 @@ mod tests {
     #[test]
     fn arrow_has_a_head() {
         let mut data = canvas(100, 40);
-        let mut c = Canvas { data: &mut data, width: 100, height: 40, translucent: false };
+        let mut c = Canvas {
+            data: &mut data,
+            width: 100,
+            height: 40,
+            translucent: false,
+        };
         let mut s = Stroke::new(Tool::Arrow, 4, (5.0, 20.0));
         s.extend((95.0, 20.0));
         render(&mut c, [&s], (0.0, 0.0), 1.0, Rect::new(0, 0, 100, 40));

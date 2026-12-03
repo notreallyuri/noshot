@@ -12,7 +12,10 @@ use crate::image::Rect;
 fn socket() -> Result<PathBuf> {
     let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").context("not running under Hyprland")?;
     let runtime = std::env::var("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-    Ok(PathBuf::from(runtime).join("hypr").join(sig).join(".socket.sock"))
+    Ok(PathBuf::from(runtime)
+        .join("hypr")
+        .join(sig)
+        .join(".socket.sock"))
 }
 
 fn request(cmd: &str) -> Result<String> {
@@ -60,9 +63,18 @@ struct MonitorInfo {
 
 impl MonitorInfo {
     fn logical(&self) -> Rect {
-        let (w, h) = if self.transform % 2 == 1 { (self.height, self.width) } else { (self.width, self.height) };
+        let (w, h) = if self.transform % 2 == 1 {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        };
         let s = if self.scale > 0.0 { self.scale } else { 1.0 };
-        Rect::new(self.x, self.y, (w as f64 / s).round() as i32, (h as f64 / s).round() as i32)
+        Rect::new(
+            self.x,
+            self.y,
+            (w as f64 / s).round() as i32,
+            (h as f64 / s).round() as i32,
+        )
     }
 }
 
@@ -102,14 +114,18 @@ fn visible_windows(monitors: &[MonitorInfo], clients: Vec<Client>) -> Vec<Rect> 
         .filter(|c| c.mapped && !c.hidden)
         .filter_map(|c| {
             let m = monitors.iter().find(|m| m.id == c.monitor)?;
-            let special = !m.special_workspace.name.is_empty() && c.workspace.name == m.special_workspace.name;
+            let special = !m.special_workspace.name.is_empty()
+                && c.workspace.name == m.special_workspace.name;
             if !(special || c.pinned || c.workspace.name == m.active_workspace.name) {
                 return None;
             }
             let rect = Rect::new(c.at.0, c.at.1, c.size.0, c.size.1).intersect(&m.logical())?;
             let on_top = c.floating || c.pinned;
             // `false` sorts first, so each flag says "not this"
-            Some(((!special, c.fullscreen == 0, !on_top, c.focus_history_id), rect))
+            Some((
+                (!special, c.fullscreen == 0, !on_top, c.focus_history_id),
+                rect,
+            ))
         })
         .collect();
     shown.sort_by_key(|(k, _)| *k);
@@ -127,7 +143,14 @@ mod tests {
          "activeWorkspace": {"name": "4"}, "specialWorkspace": {"name": ""}}
     ]"#;
 
-    fn client(ws: &str, monitor: i64, at: (i32, i32), size: (i32, i32), floating: bool, focus: i64) -> String {
+    fn client(
+        ws: &str,
+        monitor: i64,
+        at: (i32, i32),
+        size: (i32, i32),
+        floating: bool,
+        focus: i64,
+    ) -> String {
         format!(
             r#"{{"mapped": true, "hidden": false, "at": [{}, {}], "size": [{}, {}], "workspace": {{"name": "{ws}"}},
                 "monitor": {monitor}, "floating": {floating}, "pinned": false, "fullscreen": 0, "focusHistoryID": {focus}}}"#,
@@ -138,14 +161,15 @@ mod tests {
     #[test]
     fn only_shown_workspaces_in_stacking_order() {
         let clients = [
-            client("1", 0, (10, 40), (1200, 1380), false, 3),       // tiled
-            client("1", 0, (500, 500), (400, 300), true, 4),        // floating, above it
+            client("1", 0, (10, 40), (1200, 1380), false, 3), // tiled
+            client("1", 0, (500, 500), (400, 300), true, 4),  // floating, above it
             client("special:comm", 0, (12, 46), (2536, 1382), false, 5), // special covers both
-            client("3", 0, (17, 46), (2526, 1382), false, 0),       // hidden workspace
-            client("4", 1, (2572, 222), (2000, 1026), false, 1),    // sticks out of its monitor
+            client("3", 0, (17, 46), (2526, 1382), false, 0), // hidden workspace
+            client("4", 1, (2572, 222), (2000, 1026), false, 1), // sticks out of its monitor
         ];
         let monitors: Vec<MonitorInfo> = serde_json::from_str(MONITORS).unwrap();
-        let clients: Vec<Client> = serde_json::from_str(&format!("[{}]", clients.join(","))).unwrap();
+        let clients: Vec<Client> =
+            serde_json::from_str(&format!("[{}]", clients.join(","))).unwrap();
         assert_eq!(
             visible_windows(&monitors, clients),
             vec![
