@@ -5,6 +5,7 @@ mod image;
 mod ocr;
 mod output;
 mod paint;
+mod record;
 mod search;
 mod ui;
 mod wayland;
@@ -33,13 +34,49 @@ struct Cli {
     #[arg(value_enum, default_value_t = Mode::Region)]
     mode: Mode,
 
-    /// Monitor for `screen` (default: the focused one).
-    #[arg(long, short)]
+    /// Monitor for `screen` (default: the focused one) or `record`.
+    #[arg(long, short, conflicts_with_all = ["pick", "window", "focused"])]
     output: Option<String>,
 
-    /// Include the mouse pointer.
+    /// Include the mouse pointer (`record`: on unless the config says otherwise).
     #[arg(long)]
     cursor: bool,
+
+    /// `record`: choose a screen or window in the desktop portal's picker (the default).
+    #[arg(long, conflicts_with_all = ["window", "focused"])]
+    pick: bool,
+
+    /// `record`: same as --pick; the picker offers windows too.
+    #[arg(long, conflicts_with = "focused")]
+    window: bool,
+
+    /// `record`: the focused monitor, no dialog.
+    #[arg(long)]
+    focused: bool,
+
+    /// `record`: also record the desktop's sound.
+    #[arg(long)]
+    audio: bool,
+
+    /// `record`: also record the microphone (mixed with --audio into one track).
+    #[arg(long)]
+    mic: bool,
+
+    /// `record`: leave the pointer out.
+    #[arg(long, conflicts_with = "cursor")]
+    no_cursor: bool,
+
+    /// `record`: frames per second.
+    #[arg(long)]
+    fps: Option<u32>,
+
+    /// `record`: medium, high, very_high or ultra.
+    #[arg(long)]
+    quality: Option<String>,
+
+    /// `record`: h264, hevc, av1, ...
+    #[arg(long)]
+    codec: Option<String>,
 
     /// Write the PNG to stdout and do nothing else (no save, copy or notification).
     #[arg(long)]
@@ -84,7 +121,7 @@ struct Cli {
     #[arg(long)]
     no_notify: bool,
 
-    /// Where to save captures.
+    /// Where to save captures (`record`: recordings).
     #[arg(long, env = "NOSHOT_DIR")]
     dir: Option<PathBuf>,
 
@@ -109,6 +146,57 @@ enum Mode {
     Screen,
     /// Every monitor stitched together.
     All,
+    /// Start recording the screen, or stop if one is running.
+    Record,
+    /// Stop the recording and save it.
+    RecordStop,
+    /// Print the recording state as JSON, for a status bar.
+    Status,
+}
+
+impl Mode {
+    fn record_command(self) -> Option<record::Command> {
+        match self {
+            Mode::Record => Some(record::Command::Toggle),
+            Mode::RecordStop => Some(record::Command::Stop),
+            Mode::Status => Some(record::Command::Status),
+            _ => None,
+        }
+    }
+}
+
+/// Flags that belong to one family of modes only, named when misused.
+fn misplaced_flags(cli: &Cli) -> Option<String> {
+    let (shots, recs): (&[_], &[_]) = (
+        &[
+            ("--stdout", cli.stdout),
+            ("--no-copy", cli.no_copy),
+            ("--no-save", cli.no_save),
+            ("--ask", cli.ask),
+            ("--instant", cli.instant),
+            ("--edit", cli.edit),
+            ("--search", cli.search),
+            ("--ocr", cli.ocr),
+        ],
+        &[
+            ("--pick", cli.pick),
+            ("--window", cli.window),
+            ("--focused", cli.focused),
+            ("--audio", cli.audio),
+            ("--mic", cli.mic),
+            ("--no-cursor", cli.no_cursor),
+            ("--fps", cli.fps.is_some()),
+            ("--quality", cli.quality.is_some()),
+            ("--codec", cli.codec.is_some()),
+        ],
+    );
+    let (wrong, family, kind) = if cli.mode.record_command().is_some() {
+        (shots, "screenshots", "recording")
+    } else {
+        (recs, "recording", "screenshot")
+    };
+    let names: Vec<&str> = wrong.iter().filter(|(_, set)| *set).map(|(n, _)| *n).collect();
+    (!names.is_empty()).then(|| format!("{} only work{} with {family}, not with a {kind} mode", names.join(", "), if names.len() == 1 { "s" } else { "" }))
 }
 
 /// The config file with the command line applied on top.
@@ -192,6 +280,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(problem) = misplaced_flags(&cli) {
+        eprintln!("noshot: {problem}");
+        return ExitCode::FAILURE;
+    }
+    if let Some(command) = cli.mode.record_command() {
+        return record_main(command, &cli, &cfg);
+    }
     if cli.edit && !matches!(cli.mode, Mode::Region) {
         eprintln!("noshot: --edit only works with `region`");
         return ExitCode::FAILURE;
@@ -205,6 +300,38 @@ fn main() -> ExitCode {
             eprintln!("noshot: {e:#}");
             if settings.notify_errors {
                 output::notify_error(&format!("{e:#}"));
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `record`, `record-stop` and `status`: no screenshot settings, no overlay,
+/// and not the screenshot lock — a screenshot during a recording must work.
+fn record_main(command: record::Command, cli: &Cli, cfg: &Config) -> ExitCode {
+    let args = record::Args {
+        output: cli.output.clone(),
+        pick: cli.pick || cli.window,
+        focused: cli.focused,
+        audio: cli.audio,
+        mic: cli.mic,
+        cursor: cli.cursor,
+        no_cursor: cli.no_cursor,
+        fps: cli.fps,
+        quality: cli.quality.clone(),
+        codec: cli.codec.clone(),
+        dir: cli.dir.clone(),
+        name_format: cli.name_format.clone(),
+        notify: cli.notify,
+        no_notify: cli.no_notify,
+    };
+    match record::run(command, &args, cfg) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1), // cancelled, or nothing to stop
+        Err(e) => {
+            eprintln!("noshot: {e:#}");
+            if !cli.no_notify && cfg.notify.errors {
+                output::notify_error_as("Recording failed", &format!("{e:#}"));
             }
             ExitCode::FAILURE
         }
@@ -285,6 +412,7 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
             let area = shots.iter().map(|s| s.logical).reduce(|a, b| a.union(&b)).unwrap_or(Rect::new(0, 0, 0, 0));
             compose(shots, area)
         }
+        Mode::Record | Mode::RecordStop | Mode::Status => unreachable!("dispatched in main"),
     }
     .ok_or_else(|| anyhow!("the selection is not on any monitor"))?;
     let mut image = image;

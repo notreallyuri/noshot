@@ -1,0 +1,530 @@
+//! Screen recording: the commands, the state file the bar reads, and the
+//! job description handed to an engine (`gsr.rs`: gpu-screen-recorder).
+//!
+//! There is no noshot daemon. The recorder is the long-running process;
+//! every `noshot record…` call is a short-lived client that starts it, talks
+//! to its socket, or reads the state file.
+
+mod gsr;
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+
+use crate::config::{self, Config, Record, RecordTarget};
+use crate::{hyprland, output};
+
+/// What the recording is of.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    /// The desktop portal's picker (a screen or a window).
+    Portal { restore: bool },
+    Monitor(String),
+}
+
+/// noshot's description of one recording, independent of the engine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spec {
+    pub target: Target,
+    pub fps: u32,
+    pub quality: String,
+    pub codec: String,
+    pub audio_codec: String,
+    /// Audio sources, mixed into one track. Empty means no audio.
+    pub audio: Vec<String>,
+    pub cursor: bool,
+    pub output: PathBuf,
+}
+
+pub enum Start {
+    Running { pid: u32 },
+    /// The portal's picker was dismissed: not an error.
+    Cancelled,
+}
+
+/// A recording backend. Replay and pause (`set_paused`, `save_replay`) join
+/// this in later phases.
+pub trait Engine {
+    /// Fail early, with a useful message, if `target` can't be recorded.
+    fn check_target(&self, target: &Target) -> Result<()>;
+    /// Start recording and return once it really has (or the picker was cancelled).
+    fn start(&self, spec: &Spec) -> Result<Start>;
+    /// Stop, wait for the file to be finished and return its path if the engine says.
+    fn stop(&self, state: &State) -> Result<Option<PathBuf>>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// Start if nothing records, stop otherwise.
+    Toggle,
+    Stop,
+    Status,
+}
+
+/// The command line, as far as recording cares.
+#[derive(Default)]
+pub struct Args {
+    pub output: Option<String>,
+    /// `--pick` or `--window`: the portal's picker.
+    pub pick: bool,
+    pub focused: bool,
+    pub audio: bool,
+    pub mic: bool,
+    pub cursor: bool,
+    pub no_cursor: bool,
+    pub fps: Option<u32>,
+    pub quality: Option<String>,
+    pub codec: Option<String>,
+    pub dir: Option<PathBuf>,
+    pub name_format: Option<String>,
+    pub notify: bool,
+    pub no_notify: bool,
+}
+
+// ---------------------------------------------------------------- paths
+
+/// Everything lives under `$XDG_RUNTIME_DIR`.
+pub struct Paths {
+    pub state: PathBuf,
+    pub socket: PathBuf,
+    pub log: PathBuf,
+    pub lock: PathBuf,
+}
+
+impl Paths {
+    pub fn in_dir(dir: &Path) -> Self {
+        Self {
+            state: dir.join("noshot-record.state"),
+            socket: dir.join("noshot-record.sock"),
+            log: dir.join("noshot-record.log"),
+            lock: dir.join("noshot-record.lock"),
+        }
+    }
+
+    pub fn runtime() -> Self {
+        Self::in_dir(&std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir))
+    }
+}
+
+// ---------------------------------------------------------------- state
+
+/// The state file: `key=value` lines, the format the old Lua script wrote and
+/// the Noctalia widget reads. A live `pid` means "recording".
+#[derive(Debug, Clone, PartialEq)]
+pub struct State {
+    pub pid: u32,
+    pub comm: String,
+    pub backend: String,
+    /// `record` (or `replay`, later).
+    pub mode: String,
+    pub file: String,
+    /// Epoch seconds.
+    pub start: u64,
+    pub paused: bool,
+}
+
+impl State {
+    pub fn render(&self) -> String {
+        format!(
+            "pid={}\ncomm={}\nbackend={}\nmode={}\nfile={}\nstart={}\npaused={}\n",
+            self.pid, self.comm, self.backend, self.mode, self.file, self.start, self.paused as u8
+        )
+    }
+
+    pub fn parse(text: &str) -> Option<State> {
+        let get = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(str::to_string);
+        Some(State {
+            pid: get("pid")?.parse().ok()?,
+            comm: get("comm")?,
+            backend: get("backend").unwrap_or_default(),
+            mode: get("mode").unwrap_or_else(|| "record".into()),
+            file: get("file").unwrap_or_default(),
+            start: get("start").and_then(|s| s.parse().ok()).unwrap_or(0),
+            paused: get("paused").is_some_and(|p| p == "1"),
+        })
+    }
+
+    pub fn elapsed(&self, now: u64) -> String {
+        let secs = now.saturating_sub(self.start);
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+/// Write atomically, so the widget never reads half a file.
+pub fn write_state(paths: &Paths, state: &State) -> Result<()> {
+    let tmp = paths.state.with_extension("state.tmp");
+    std::fs::write(&tmp, state.render()).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, &paths.state).context("replacing the state file")
+}
+
+/// Whether `pid` is still the recorder: a pid the kernel has handed to
+/// something else must not count (or get signalled). `comm` is cut to 15
+/// characters by the kernel, hence the prefix comparison.
+pub fn pid_alive(pid: u32, comm: &str) -> bool {
+    let Ok(actual) = std::fs::read_to_string(format!("/proc/{pid}/comm")) else { return false };
+    let actual = actual.trim();
+    !actual.is_empty() && comm.chars().take(15).collect::<String>() == actual
+}
+
+/// The recording in flight, if any. A state file whose recorder is gone is
+/// stale: it and the socket are removed, and that counts as nothing.
+pub fn read_live(paths: &Paths) -> Option<State> {
+    let text = std::fs::read_to_string(&paths.state).ok()?;
+    match State::parse(&text).filter(|s| pid_alive(s.pid, &s.comm)) {
+        Some(s) => Some(s),
+        None => {
+            let _ = std::fs::remove_file(&paths.state);
+            let _ = std::fs::remove_file(&paths.socket);
+            None
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Status {
+    recording: bool,
+    mode: String,
+    paused: bool,
+    elapsed: String,
+    file: String,
+    text: String,
+}
+
+/// The JSON `noshot status` prints, for the bar.
+pub fn status_json(state: Option<&State>, now: u64) -> String {
+    let status = match state {
+        None => Status {
+            recording: false,
+            mode: "idle".into(),
+            paused: false,
+            elapsed: String::new(),
+            file: String::new(),
+            text: String::new(),
+        },
+        Some(s) => {
+            let elapsed = s.elapsed(now);
+            let text = match (s.mode.as_str(), s.paused) {
+                ("replay", _) => "REPLAY".to_string(),
+                (_, true) => format!("PAUSED {elapsed}"),
+                _ => format!("REC {elapsed}"),
+            };
+            Status { recording: true, mode: s.mode.clone(), paused: s.paused, elapsed, file: s.file.clone(), text }
+        }
+    };
+    serde_json::to_string(&status).expect("plain struct")
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------- commands
+
+/// Held while starting or stopping, so two quick toggles can't race. It is
+/// not the screenshot lock: a screenshot during a recording must work.
+fn lock(paths: &Paths) -> Result<File> {
+    let file = File::create(&paths.lock).context("creating the lock file")?;
+    for _ in 0..20 {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e).context("locking"),
+        }
+    }
+    bail!("another record command is still busy (is the screen picker open?)")
+}
+
+fn which(binary: &str) -> bool {
+    if binary.contains('/') {
+        return Path::new(binary).exists();
+    }
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(binary).is_file()))
+}
+
+/// Which notifications to show.
+struct Notices {
+    saved: bool,
+    info: bool,
+}
+
+/// Ok(false) when nothing happened that deserves a success exit: the picker
+/// was cancelled, or there was nothing to stop.
+pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
+    let paths = Paths::runtime();
+    if command == Command::Status {
+        println!("{}", status_json(read_live(&paths).as_ref(), now()));
+        return Ok(true);
+    }
+    let rec = &cfg.record;
+    if !which(&rec.binary) {
+        bail!("Recording needs gpu-screen-recorder ({:?} was not found in PATH)", rec.binary);
+    }
+    let engine = gsr::Gsr::new(&rec.binary, &paths.socket, &paths.log);
+    let notices = Notices { saved: !args.no_notify && (args.notify || cfg.notify.on_save), info: !args.no_notify };
+
+    let _lock = lock(&paths)?;
+    match (command, read_live(&paths)) {
+        (_, Some(state)) => stop(&paths, &engine, &state, &notices).map(|()| true),
+        (Command::Stop, None) => {
+            eprintln!("noshot: nothing is being recorded");
+            if notices.info {
+                output::notify("Recording", "Nothing is being recorded", None);
+            }
+            Ok(false)
+        }
+        _ => start(&paths, &engine, args, rec),
+    }
+}
+
+fn pick_target(args: &Args, rec: &Record, focused: impl FnOnce() -> Result<String>) -> Result<Target> {
+    let portal = Target::Portal { restore: rec.portal_restore };
+    Ok(if let Some(name) = &args.output {
+        Target::Monitor(name.clone())
+    } else if args.focused {
+        Target::Monitor(focused()?)
+    } else if args.pick {
+        portal
+    } else {
+        match rec.target {
+            RecordTarget::Pick => portal,
+            RecordTarget::Focused => Target::Monitor(focused()?),
+        }
+    })
+}
+
+/// The config with the command line applied on top.
+fn build_spec(args: &Args, rec: &Record, target: Target, output: PathBuf) -> Result<Spec> {
+    let fps = args.fps.unwrap_or(rec.fps);
+    config::check_fps(fps)?;
+    let quality = args.quality.clone().unwrap_or_else(|| rec.quality.clone());
+    config::one_of("--quality", &quality, config::QUALITIES)?;
+    let codec = args.codec.clone().unwrap_or_else(|| rec.codec.clone());
+    config::one_of("--codec", &codec, config::CODECS)?;
+    let mut audio = Vec::new();
+    if args.audio || rec.audio {
+        audio.push(rec.audio_device.clone());
+    }
+    if args.mic || rec.mic {
+        audio.push(rec.mic_device.clone());
+    }
+    Ok(Spec {
+        target,
+        fps,
+        quality,
+        codec,
+        audio_codec: rec.audio_codec.clone(),
+        audio,
+        cursor: args.cursor || (rec.cursor && !args.no_cursor),
+        output,
+    })
+}
+
+fn start(paths: &Paths, engine: &dyn Engine, args: &Args, rec: &Record) -> Result<bool> {
+    let target = pick_target(args, rec, hyprland::focused_monitor)?;
+    engine.check_target(&target)?;
+    let dir = args.dir.clone().unwrap_or_else(|| config::expand(&rec.dir));
+    let name_format = args.name_format.as_deref().unwrap_or(&rec.name_format);
+    let file = output::unique_path(&dir, name_format, "mp4")?;
+    let spec = build_spec(args, rec, target, file.clone())?;
+
+    // The state file is written once the recording has really begun, not
+    // before: the widget treats a live pid as "recording", and while the
+    // portal's picker is open nothing is being recorded yet.
+    match engine.start(&spec)? {
+        Start::Cancelled => Ok(false),
+        Start::Running { pid } => {
+            let state = State {
+                pid,
+                comm: "gpu-screen-recorder".into(),
+                backend: "gpu".into(),
+                mode: "record".into(),
+                file: file.to_string_lossy().into_owned(),
+                start: now(),
+                paused: false,
+            };
+            write_state(paths, &state)?;
+            Ok(true)
+        }
+    }
+}
+
+fn stop(paths: &Paths, engine: &dyn Engine, state: &State, notices: &Notices) -> Result<()> {
+    let result = engine.stop(state);
+    // whatever happened, the recorder is no longer ours to track
+    let _ = std::fs::remove_file(&paths.state);
+    if !pid_alive(state.pid, &state.comm) {
+        let _ = std::fs::remove_file(&paths.socket);
+    }
+    let saved = result?;
+    let file = saved.unwrap_or_else(|| PathBuf::from(&state.file));
+    if std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0) == 0 {
+        bail!("the recorder produced no file; see {}", paths.log.display());
+    }
+    if notices.saved {
+        output::notify_saved(&format!("Recording saved · {}", state.elapsed(now())), &file);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> State {
+        State {
+            pid: 4242,
+            comm: "gpu-screen-recorder".into(),
+            backend: "gpu".into(),
+            mode: "record".into(),
+            file: "/v/a b.mp4".into(),
+            start: 1000,
+            paused: false,
+        }
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("noshot-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn state_round_trip_and_format() {
+        let s = state();
+        let text = s.render();
+        assert_eq!(
+            text,
+            "pid=4242\ncomm=gpu-screen-recorder\nbackend=gpu\nmode=record\nfile=/v/a b.mp4\nstart=1000\npaused=0\n"
+        );
+        assert_eq!(State::parse(&text), Some(s.clone()));
+        let paused = State { paused: true, ..s };
+        assert_eq!(State::parse(&paused.render()), Some(paused));
+        assert_eq!(State::parse("nonsense"), None);
+    }
+
+    #[test]
+    fn state_file_is_written_atomically() {
+        let dir = tmp("state");
+        let paths = Paths::in_dir(&dir);
+        write_state(&paths, &state()).unwrap();
+        assert_eq!(State::parse(&std::fs::read_to_string(&paths.state).unwrap()), Some(state()));
+        assert!(!dir.join("noshot-record.state.tmp").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stale_state_is_cleaned_up() {
+        let dir = tmp("stale");
+        let paths = Paths::in_dir(&dir);
+        // pid_max is at most 2^22, so this one can't exist
+        write_state(&paths, &State { pid: u32::MAX - 1, ..state() }).unwrap();
+        std::fs::write(&paths.socket, "").unwrap();
+        assert_eq!(read_live(&paths), None);
+        assert!(!paths.state.exists() && !paths.socket.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reused_pid_with_another_program_is_stale() {
+        // our own pid is alive but it is not the recorder
+        let dir = tmp("reused");
+        let paths = Paths::in_dir(&dir);
+        write_state(&paths, &State { pid: std::process::id(), ..state() }).unwrap();
+        assert_eq!(read_live(&paths), None);
+        assert!(!paths.state.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn live_state_is_kept() {
+        let dir = tmp("live");
+        let paths = Paths::in_dir(&dir);
+        let comm = std::fs::read_to_string("/proc/self/comm").unwrap().trim().to_string();
+        let s = State { pid: std::process::id(), comm, ..state() };
+        write_state(&paths, &s).unwrap();
+        assert_eq!(read_live(&paths), Some(s));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn comm_is_matched_by_prefix() {
+        // the kernel cuts comm at 15 characters
+        assert!(pid_alive(std::process::id(), std::fs::read_to_string("/proc/self/comm").unwrap().trim()));
+        assert!(!pid_alive(u32::MAX - 1, "x"));
+    }
+
+    #[test]
+    fn status_json_matches_the_lua_output() {
+        assert_eq!(
+            status_json(None, 5),
+            r#"{"recording":false,"mode":"idle","paused":false,"elapsed":"","file":"","text":""}"#
+        );
+        assert_eq!(
+            status_json(Some(&state()), 1000 + 75),
+            r#"{"recording":true,"mode":"record","paused":false,"elapsed":"01:15","file":"/v/a b.mp4","text":"REC 01:15"}"#
+        );
+        let paused = State { paused: true, ..state() };
+        let j: serde_json::Value = serde_json::from_str(&status_json(Some(&paused), 1003)).unwrap();
+        assert_eq!(j["paused"], true);
+        assert_eq!(j["text"], "PAUSED 00:03");
+        // minutes keep counting past an hour, like the Lua script
+        assert_eq!(state().elapsed(1000 + 3600 + 5), "60:05");
+    }
+
+    #[test]
+    fn spec_from_config_and_flags() {
+        let rec = Record::default();
+        let t = Target::Monitor("DP-1".into());
+        let s = build_spec(&Args::default(), &rec, t.clone(), "/v/a.mp4".into()).unwrap();
+        assert_eq!((s.fps, s.quality.as_str(), s.codec.as_str(), s.cursor), (60, "very_high", "h264", true));
+        assert!(s.audio.is_empty());
+
+        let args = Args {
+            audio: true,
+            mic: true,
+            no_cursor: true,
+            fps: Some(30),
+            codec: Some("hevc".into()),
+            quality: Some("high".into()),
+            ..Args::default()
+        };
+        let s = build_spec(&args, &rec, t.clone(), "/v/a.mp4".into()).unwrap();
+        assert_eq!(s.audio, vec!["default_output", "default_input"]);
+        assert_eq!((s.fps, s.quality.as_str(), s.codec.as_str(), s.cursor), (30, "high", "hevc", false));
+
+        // --cursor turns it back on when the config has it off
+        let off = Record { cursor: false, ..Record::default() };
+        assert!(build_spec(&Args { cursor: true, ..Args::default() }, &off, t.clone(), "/x".into()).unwrap().cursor);
+        assert!(!build_spec(&Args::default(), &off, t.clone(), "/x".into()).unwrap().cursor);
+
+        // configured device names are used
+        let rec = Record { audio: true, audio_device: "device:foo".into(), ..Record::default() };
+        assert_eq!(build_spec(&Args::default(), &rec, t.clone(), "/x".into()).unwrap().audio, vec!["device:foo"]);
+
+        assert!(build_spec(&Args { codec: Some("gif".into()), ..Args::default() }, &Record::default(), t.clone(), "/x".into()).is_err());
+        assert!(build_spec(&Args { fps: Some(0), ..Args::default() }, &Record::default(), t, "/x".into()).is_err());
+    }
+
+    #[test]
+    fn target_choice() {
+        let rec = Record::default();
+        let focused = || Ok("DP-2".to_string());
+        let portal = Target::Portal { restore: false };
+        assert_eq!(pick_target(&Args::default(), &rec, focused).unwrap(), portal);
+        assert_eq!(pick_target(&Args { pick: true, ..Args::default() }, &rec, focused).unwrap(), portal);
+        assert_eq!(pick_target(&Args { focused: true, ..Args::default() }, &rec, focused).unwrap(), Target::Monitor("DP-2".into()));
+        assert_eq!(
+            pick_target(&Args { output: Some("DP-1".into()), ..Args::default() }, &rec, focused).unwrap(),
+            Target::Monitor("DP-1".into())
+        );
+        let cfg = Record { target: RecordTarget::Focused, ..Record::default() };
+        assert_eq!(pick_target(&Args::default(), &cfg, focused).unwrap(), Target::Monitor("DP-2".into()));
+        assert_eq!(pick_target(&Args { pick: true, ..Args::default() }, &cfg, focused).unwrap(), portal);
+        let cfg = Record { portal_restore: true, ..Record::default() };
+        assert_eq!(pick_target(&Args::default(), &cfg, focused).unwrap(), Target::Portal { restore: true });
+    }
+}
