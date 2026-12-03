@@ -199,6 +199,10 @@ pub struct Record {
     pub portal_restore: bool,
     /// The recorder program.
     pub binary: String,
+    /// A plain `record` opens the options menu before the picker.
+    pub menu: bool,
+    /// Stop on its own after this many seconds; 0 means never.
+    pub duration: u32,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -241,6 +245,8 @@ impl Default for Record {
             replay_target: "focused".into(),
             portal_restore: false,
             binary: "gpu-screen-recorder".into(),
+            menu: true,
+            duration: 0,
         }
     }
 }
@@ -267,6 +273,7 @@ impl Record {
             "record.replay_seconds must be between 2 and 86400, not {}",
             self.replay_seconds
         );
+        anyhow::ensure!(self.duration <= 86400, "record.duration must be at most 86400 seconds, not {}", self.duration);
         anyhow::ensure!(!self.binary.is_empty(), "record.binary must not be empty");
         Ok(())
     }
@@ -431,6 +438,8 @@ mod tests {
         assert!(c.record.validate().is_ok());
         assert!(Record { codec: "gif".into(), ..Record::default() }.validate().is_err());
         assert!(Record { fps: 0, ..Record::default() }.validate().is_err());
+        assert!(Record { duration: 86401, ..Record::default() }.validate().is_err());
+        assert!(Record { duration: 30, ..Record::default() }.validate().is_ok());
         assert!(toml::from_str::<Config>("[record]\ntarget = \"window\"\n").is_err());
         assert!(toml::from_str::<Config>("[record]\nfpss = 1\n").is_err());
     }

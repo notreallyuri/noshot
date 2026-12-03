@@ -56,6 +56,7 @@ models_dir = ""   # "" means $XDG_CACHE_HOME/noshot (~/.cache/noshot)
 
 [record]
 # `noshot record` (toggle), `record-stop`, `status`. Needs gpu-screen-recorder.
+# The menu's choices start from the values below and apply to that recording only.
 dir = "~/Videos/Recordings"
 name_format = "%Y-%m-%d_%H-%M-%S"   # strftime, ".mp4" is added
 fps = 60
@@ -75,6 +76,9 @@ replay_seconds = 30       # instant replay (not built yet): how much is kept
 replay_storage = "ram"    # ram or disk
 replay_target = "focused" # "focused", "pick" or a monitor name
 binary = "gpu-screen-recorder"
+menu = true               # a plain `record` first opens a small options menu (audio, mic,
+                          # cursor, duration, fps, quality); any record flag skips it
+duration = 0              # stop by itself after this many seconds, 0 = never (--duration)
 
 [style]
 # Colours are "#rrggbb" or "#rrggbbaa".
