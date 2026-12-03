@@ -21,6 +21,8 @@ const CANCELLED: &str = "canceled by the user";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// The reply to `stop` comes once the file is finalised.
 const STOP_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Requests that are answered as soon as they are accepted.
+const IPC_TIMEOUT: Duration = Duration::from_secs(5);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Gsr {
@@ -229,6 +231,19 @@ impl Engine for Gsr {
         }
         Ok(saved)
     }
+
+    fn set_paused(&self, state: &State, paused: bool) -> Result<()> {
+        if self.socket.exists() {
+            return request(&self.socket, 1, "set-paused", Some(json!(paused)), IPC_TIMEOUT)?.into_string().map(|_| ());
+        }
+        // started by something else (the old Lua script): no socket. SIGUSR2
+        // only toggles, so send it just when the wanted state differs.
+        if state.paused != paused {
+            // SAFETY: SIGUSR2 is gsr's documented pause toggle; the pid was checked against /proc comm
+            unsafe { libc::kill(state.pid as i32, libc::SIGUSR2) };
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -356,6 +371,57 @@ mod tests {
         assert!(e.contains("not recording"), "{e}");
         let req: Value = serde_json::from_str(&h.join().unwrap()).unwrap();
         assert_eq!(req["data"], json!(true));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn running(paused: bool) -> State {
+        State {
+            pid: std::process::id(),
+            comm: "x".into(),
+            backend: "gpu".into(),
+            mode: "record".into(),
+            file: String::new(),
+            start: 0,
+            paused,
+        }
+    }
+
+    #[test]
+    fn set_paused_over_ipc() {
+        let dir = tmp("pause-ok");
+        let (sock, h) = fake(&dir, |_| Some("{\"id\":1,\"result\":\"ok\"}\n".into()));
+        let gsr = Gsr::new("gsr", &sock, &dir.join("l.log"));
+        gsr.set_paused(&running(false), true).unwrap();
+        let req: Value = serde_json::from_str(&h.join().unwrap()).unwrap();
+        assert_eq!(req, json!({"id": 1, "name": "set-paused", "data": true}));
+
+        let _ = std::fs::remove_file(&sock);
+        let (sock, h) = fake(&dir, |_| Some("{\"id\":1,\"result\":\"ok\"}\n".into()));
+        let gsr = Gsr::new("gsr", &sock, &dir.join("l.log"));
+        gsr.set_paused(&running(true), false).unwrap();
+        let req: Value = serde_json::from_str(&h.join().unwrap()).unwrap();
+        assert_eq!(req["data"], json!(false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn set_paused_error_reply() {
+        let dir = tmp("pause-err");
+        let (sock, h) = fake(&dir, |_| Some("{\"id\":1,\"result\":\"error\",\"data\":\"not supported\"}\n".into()));
+        let gsr = Gsr::new("gsr", &sock, &dir.join("l.log"));
+        let e = gsr.set_paused(&running(false), true).unwrap_err().to_string();
+        assert!(e.contains("not supported"), "{e}");
+        h.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn set_paused_without_socket_is_a_no_op_when_already_so() {
+        // pid is our own: a SIGUSR2 here would kill the test, so equal states must not signal
+        let dir = tmp("pause-sig");
+        let gsr = Gsr::new("gsr", &dir.join("none.sock"), &dir.join("l.log"));
+        gsr.set_paused(&running(true), true).unwrap();
+        gsr.set_paused(&running(false), false).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

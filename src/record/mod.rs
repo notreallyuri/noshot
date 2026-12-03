@@ -6,6 +6,7 @@
 //! to its socket, or reads the state file.
 
 mod adopt;
+mod clock;
 mod gsr;
 mod menu;
 mod menu_wl;
@@ -50,8 +51,7 @@ pub enum Start {
     Cancelled,
 }
 
-/// A recording backend. Replay and pause (`set_paused`, `save_replay`) join
-/// this in later phases.
+/// A recording backend. Replay (`save_replay`) joins this in a later phase.
 pub trait Engine {
     /// Fail early, with a useful message, if `target` can't be recorded.
     fn check_target(&self, target: &Target) -> Result<()>;
@@ -59,6 +59,9 @@ pub trait Engine {
     fn start(&self, spec: &Spec) -> Result<Start>;
     /// Stop, wait for the file to be finished and return its path if the engine says.
     fn stop(&self, state: &State) -> Result<Option<PathBuf>>;
+    /// Pause or resume. `state.paused` is what the recorder is believed to be
+    /// doing now (only needed by engines that can merely toggle).
+    fn set_paused(&self, state: &State, paused: bool) -> Result<()>;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,6 +69,8 @@ pub enum Command {
     /// Start if nothing records, stop otherwise.
     Toggle,
     Stop,
+    /// Pause, or resume if paused.
+    Pause,
     Status,
 }
 
@@ -118,6 +123,8 @@ pub struct Paths {
     pub socket: PathBuf,
     pub log: PathBuf,
     pub lock: PathBuf,
+    /// noshot's own bookkeeping (`clock.rs`): paused time and auto-stop.
+    pub clock: PathBuf,
 }
 
 impl Paths {
@@ -127,6 +134,7 @@ impl Paths {
             socket: dir.join("noshot-record.sock"),
             log: dir.join("noshot-record.log"),
             lock: dir.join("noshot-record.lock"),
+            clock: dir.join("noshot-record.json"),
         }
     }
 
@@ -204,6 +212,7 @@ pub fn read_live(paths: &Paths) -> Option<State> {
         None => {
             let _ = std::fs::remove_file(&paths.state);
             let _ = std::fs::remove_file(&paths.socket);
+            let _ = std::fs::remove_file(&paths.clock);
             None
         }
     }
@@ -300,6 +309,11 @@ pub fn status_json(state: Option<&State>, now: u64) -> String {
     serde_json::to_string(&status).expect("plain struct")
 }
 
+/// Epoch seconds with the fraction.
+fn now_f64() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -350,8 +364,9 @@ pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
 
     let _lock = lock(&paths)?;
     match (command, read_live_or_adopt(&paths)) {
+        (Command::Pause, Some(state)) => pause(&paths, &engine, &state, &notices).map(|()| true),
         (_, Some(state)) => stop(&paths, &engine, &state, &notices).map(|()| true),
-        (Command::Stop, None) => {
+        (Command::Stop | Command::Pause, None) => {
             eprintln!("noshot: nothing is being recorded");
             if notices.info {
                 output::notify("Recording", "Nothing is being recorded", None);
@@ -446,6 +461,9 @@ fn start(paths: &Paths, engine: &dyn Engine, args: &Args, rec: &Record, menu: Me
                 paused: false,
             };
             write_state(paths, &state)?;
+            // the auto-stop counts recorded time and lives in the clock file
+            let clock = clock::Clock { stop_after: (duration > 0).then_some(f64::from(duration)), ..Default::default() };
+            clock::write(&paths.clock, &clock)?;
             drop(signals);
             if duration > 0 {
                 spawn_timer(&state, duration, rec, notices);
@@ -468,14 +486,14 @@ fn same_recording(state: Option<&State>, pid: u32, start: u64) -> bool {
 }
 
 /// Start the timer helper, detached like the notification helper. The state
-/// file keeps its format; pid and start travel as arguments.
+/// file keeps its format; pid and start travel as arguments, the limit is
+/// read from the clock file (`stop_after`) as the helper polls.
 fn spawn_timer(state: &State, secs: u32, rec: &Record, notices: &Notices) {
     let spawned = std::env::current_exe().and_then(|exe| {
         Process::new(exe)
             .arg(TIMER)
             .arg(state.pid.to_string())
             .arg(state.start.to_string())
-            .arg(secs.to_string())
             .arg(notices.saved.to_string())
             .arg(notices.info.to_string())
             .arg(&rec.binary)
@@ -494,36 +512,74 @@ fn spawn_timer(state: &State, secs: u32, rec: &Record, notices: &Notices) {
     }
 }
 
-/// Body of the helper: `pid start secs saved info binary`. Sleeps until
-/// `start + secs`, then stops that recording if it is still the one running.
-pub fn run_timer(args: &[String]) -> Result<()> {
-    let [pid, start, secs, saved, info, binary] = args else { bail!("{TIMER}: expected pid start secs saved info binary") };
-    let (pid, start, secs): (u32, u64, u64) = (pid.parse()?, start.parse()?, secs.parse()?);
-    let notices = Notices { saved: saved == "true", info: info == "true" };
-    let wait = (start + secs).saturating_sub(now());
-    std::thread::sleep(Duration::from_secs(wait));
+/// How often the timer looks at the clock file.
+const TIMER_POLL: Duration = Duration::from_millis(500);
 
+/// Body of the helper: `pid start saved info binary`. Polls the recorded time
+/// (paused time doesn't count) and stops that recording once it reaches
+/// `stop_after` in the clock file. Ends quietly when the recording is gone,
+/// replaced, or `stop_after` was cleared.
+pub fn run_timer(args: &[String]) -> Result<()> {
+    let [pid, start, saved, info, binary] = args else { bail!("{TIMER}: expected pid start saved info binary") };
+    let (pid, start): (u32, u64) = (pid.parse()?, start.parse()?);
+    let notices = Notices { saved: saved == "true", info: info == "true" };
     let paths = Paths::runtime();
     let engine = gsr::Gsr::new(binary, &paths.socket, &paths.log);
-    let result = (|| {
-        let _lock = lock(&paths)?;
-        match read_live_or_adopt(&paths) {
-            Some(state) if same_recording(Some(&state), pid, start) => stop(&paths, &engine, &state, &notices),
-            _ => Ok(()),
+    let decide = |paths: &Paths| {
+        clock::timer_decision(read_live(paths).as_ref(), &clock::read(&paths.clock), pid, start, now_f64())
+    };
+    loop {
+        match decide(&paths) {
+            clock::Timer::GiveUp => return Ok(()),
+            clock::Timer::Wait => std::thread::sleep(TIMER_POLL),
+            clock::Timer::Stop => {
+                let result = (|| {
+                    let _lock = lock(&paths)?;
+                    // a pause or a new limit may have come in while waiting for the lock
+                    match (decide(&paths), read_live(&paths)) {
+                        (clock::Timer::Stop, Some(state)) => stop(&paths, &engine, &state, &notices).map(|()| true),
+                        (clock::Timer::Wait, _) => Ok(false),
+                        _ => Ok(true),
+                    }
+                })();
+                match result {
+                    Ok(false) => std::thread::sleep(TIMER_POLL),
+                    Ok(true) => return Ok(()),
+                    Err(e) => {
+                        if notices.info {
+                            output::notify_error_as("Recording failed", &format!("{e:#}"));
+                        }
+                        return Err(e);
+                    }
+                }
+            }
         }
-    })();
-    if let Err(e) = &result
-        && notices.info
-    {
-        output::notify_error_as("Recording failed", &format!("{e:#}"));
     }
-    result
+}
+
+/// Pause, or resume if paused: the engine, then the state file and the clock.
+fn pause(paths: &Paths, engine: &dyn Engine, state: &State, notices: &Notices) -> Result<()> {
+    if state.mode != "record" {
+        bail!("only a recording can be paused, not the replay buffer");
+    }
+    let paused = !state.paused;
+    engine.set_paused(state, paused)?;
+    write_state(paths, &State { paused, ..state.clone() })?;
+    let mut clock = clock::read(&paths.clock);
+    if paused { clock.pause(now_f64()) } else { clock.resume(now_f64()) }
+    clock::write(&paths.clock, &clock)?;
+    if notices.info {
+        output::notify("Recording", if paused { "Paused" } else { "Resumed" }, None);
+    }
+    Ok(())
 }
 
 fn stop(paths: &Paths, engine: &dyn Engine, state: &State, notices: &Notices) -> Result<()> {
     let result = engine.stop(state);
     // whatever happened, the recorder is no longer ours to track
+    let clock = clock::read(&paths.clock);
     let _ = std::fs::remove_file(&paths.state);
+    let _ = std::fs::remove_file(&paths.clock);
     if !pid_alive(state.pid, &state.comm) {
         let _ = std::fs::remove_file(&paths.socket);
     }
@@ -533,7 +589,8 @@ fn stop(paths: &Paths, engine: &dyn Engine, state: &State, notices: &Notices) ->
         bail!("the recorder produced no file; see {}", paths.log.display());
     }
     if notices.saved {
-        output::notify_saved(&format!("Recording saved · {}", state.elapsed(now())), &file);
+        let secs = clock.active_secs(state.start, now_f64()) as u64;
+        output::notify_saved(&format!("Recording saved · {:02}:{:02}", secs / 60, secs % 60), &file);
     }
     Ok(())
 }
@@ -713,6 +770,81 @@ mod tests {
         assert!(!same_recording(Some(&State { start: 1005, ..s.clone() }), 4242, 1000));
         // a replay buffer is not a recording
         assert!(!same_recording(Some(&State { mode: "replay".into(), ..s }), 4242, 1000));
+    }
+
+    /// An engine that only remembers what it was asked.
+    struct Fake(std::cell::RefCell<Vec<bool>>, bool);
+
+    impl Engine for Fake {
+        fn check_target(&self, _: &Target) -> Result<()> {
+            Ok(())
+        }
+        fn start(&self, _: &Spec) -> Result<Start> {
+            Ok(Start::Cancelled)
+        }
+        fn stop(&self, _: &State) -> Result<Option<PathBuf>> {
+            Ok(None)
+        }
+        fn set_paused(&self, _: &State, paused: bool) -> Result<()> {
+            self.0.borrow_mut().push(paused);
+            if self.1 { bail!("refused") } else { Ok(()) }
+        }
+    }
+
+    #[test]
+    fn pause_toggles_state_and_clock() {
+        let dir = tmp("pause");
+        let paths = Paths::in_dir(&dir);
+        let quiet = Notices { saved: false, info: false };
+        let engine = Fake(Default::default(), false);
+        write_state(&paths, &state()).unwrap();
+        clock::write(&paths.clock, &clock::Clock { stop_after: Some(9.0), ..Default::default() }).unwrap();
+
+        pause(&paths, &engine, &state(), &quiet).unwrap();
+        let s = State::parse(&std::fs::read_to_string(&paths.state).unwrap()).unwrap();
+        assert!(s.paused);
+        let c = clock::read(&paths.clock);
+        assert!(c.paused_since.is_some());
+        assert_eq!(c.stop_after, Some(9.0));
+
+        std::thread::sleep(Duration::from_millis(30));
+        pause(&paths, &engine, &s, &quiet).unwrap();
+        let s = State::parse(&std::fs::read_to_string(&paths.state).unwrap()).unwrap();
+        assert!(!s.paused);
+        let c = clock::read(&paths.clock);
+        assert_eq!(c.paused_since, None);
+        assert!(c.paused_total > 0.0);
+        assert_eq!(*engine.0.borrow(), vec![true, false]);
+        // the state file keeps exactly the widget's keys
+        let text = std::fs::read_to_string(&paths.state).unwrap();
+        let keys: Vec<&str> = text.lines().map(|l| l.split('=').next().unwrap()).collect();
+        assert_eq!(keys, ["pid", "comm", "backend", "mode", "file", "start", "paused"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_pause_changes_nothing() {
+        let dir = tmp("pause-fail");
+        let paths = Paths::in_dir(&dir);
+        let quiet = Notices { saved: false, info: false };
+        write_state(&paths, &state()).unwrap();
+        assert!(pause(&paths, &Fake(Default::default(), true), &state(), &quiet).is_err());
+        assert!(!State::parse(&std::fs::read_to_string(&paths.state).unwrap()).unwrap().paused);
+        assert!(!paths.clock.exists());
+        let replay = State { mode: "replay".into(), ..state() };
+        assert!(pause(&paths, &Fake(Default::default(), false), &replay, &quiet).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stale_cleanup_removes_the_clock_too() {
+        let dir = tmp("stale-clock");
+        let paths = Paths::in_dir(&dir);
+        write_state(&paths, &State { pid: u32::MAX - 1, ..state() }).unwrap();
+        clock::write(&paths.clock, &clock::Clock::default()).unwrap();
+        assert_eq!(read_live(&paths), None);
+        assert!(!paths.clock.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
