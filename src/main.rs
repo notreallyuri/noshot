@@ -85,7 +85,7 @@ struct Cli {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Mode {
-    /// Drag a rectangle on the frozen screen (click for a whole monitor), adjust it, then pick an action.
+    /// Drag a rectangle on the frozen screen (click for a window, or a whole monitor), adjust it, then pick an action.
     Region,
     /// One whole monitor, no interaction.
     Screen,
@@ -102,6 +102,7 @@ struct Settings {
     name_format: String,
     cursor: bool,
     instant: bool,
+    windows: bool,
     notify_save: bool,
     notify_copy: bool,
     notify_errors: bool,
@@ -118,6 +119,7 @@ impl Settings {
             name_format: cli.name_format.clone().unwrap_or(cfg.save.name_format),
             cursor: cli.cursor || cfg.capture.cursor,
             instant: cli.instant || cfg.region.instant,
+            windows: cfg.region.windows,
             notify_save: !cli.no_notify && (cli.notify || cfg.notify.on_save),
             notify_copy: !cli.no_notify && (cli.notify || cfg.notify.on_copy),
             notify_errors: !cli.no_notify && !cli.stdout && cfg.notify.errors,
@@ -205,7 +207,16 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
     let image = match cli.mode {
         Mode::Region => {
             session.capture(None, s.cursor)?;
-            let Some((area, chosen)) = session.select(s.instant)? else { return Ok(false) };
+            // right after the freeze, so the rectangles match the frozen frames
+            let windows = if s.windows {
+                hyprland::windows().unwrap_or_else(|e| {
+                    eprintln!("noshot: no window snapping: {e:#}");
+                    Vec::new()
+                })
+            } else {
+                Vec::new()
+            };
+            let Some((area, chosen)) = session.select(windows, s.instant)? else { return Ok(false) };
             action = chosen;
             compose(session.shots(), area)
         }

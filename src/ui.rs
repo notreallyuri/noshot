@@ -150,6 +150,7 @@ pub struct Monitor {
 /// Everything there is to paint, in logical coordinates.
 #[derive(Debug, PartialEq)]
 pub struct Layout {
+    /// the selection, or the window a click would take when there is none
     pub sel: Option<Rect>,
     pub handles: bool,
     pub label: Option<(RectF, String)>,
@@ -197,6 +198,8 @@ enum Hit {
 pub struct Editor {
     monitors: Vec<Monitor>,
     desktop: Rect,
+    /// windows a click can take, topmost first
+    windows: Vec<Rect>,
     sel: Option<Rect>,
     drag: Drag,
     pointer: Option<(f64, f64)>,
@@ -215,11 +218,14 @@ fn text_width(font: Option<&Font>, s: &str) -> f64 {
 }
 
 impl Editor {
-    pub fn new(monitors: Vec<Monitor>, instant: bool) -> Self {
+    /// `windows` are the rectangles a click snaps to, topmost first.
+    pub fn new(monitors: Vec<Monitor>, windows: Vec<Rect>, instant: bool) -> Self {
         let desktop = monitors.iter().map(|m| m.rect).reduce(|a, b| a.union(&b)).unwrap_or(Rect::new(0, 0, 0, 0));
+        let windows = windows.iter().filter_map(|w| w.intersect(&desktop)).collect();
         Self {
             monitors,
             desktop,
+            windows,
             sel: None,
             drag: Drag::None,
             pointer: None,
@@ -240,6 +246,23 @@ impl Editor {
         self.monitors.iter().min_by(|a, b| dist(a).total_cmp(&dist(b))).expect("at least one monitor")
     }
 
+    fn window_at(&self, (x, y): (f64, f64)) -> Option<Rect> {
+        self.windows.iter().copied().find(|w| w.contains(x, y))
+    }
+
+    /// What a click would select now, shown while there is no selection: the
+    /// window under the pointer (or under the press, until it becomes a drag).
+    fn candidate(&self) -> Option<Rect> {
+        if self.sel.is_some() {
+            return None;
+        }
+        match self.drag {
+            Drag::None => self.pointer.and_then(|p| self.window_at(p)),
+            Drag::New { anchor } => self.window_at(anchor),
+            _ => None,
+        }
+    }
+
     /// Size the capture will come out at, in physical pixels.
     fn pixel_size(&self, sel: Rect) -> (i64, i64) {
         let scale = self
@@ -252,12 +275,14 @@ impl Editor {
     }
 
     pub fn layout(&self, font: Option<&Font>) -> Layout {
-        let Some(sel) = self.sel else {
+        let candidate = self.candidate();
+        let Some(sel) = self.sel.or(candidate) else {
             return Layout { sel: None, handles: false, label: None, bar: None, hover: None, pressed: None };
         };
+        let preview = candidate.is_some();
         let (l, t, r, b) = (sel.x as f64, sel.y as f64, sel.right() as f64, sel.bottom() as f64);
         let cx = (l + r) / 2.0;
-        let idle = self.drag == Drag::None || matches!(self.drag, Drag::Button(_));
+        let idle = !preview && (self.drag == Drag::None || matches!(self.drag, Drag::Button(_)));
 
         // the action bar: below, else above, else inside along the bottom
         let bar = idle.then(|| {
@@ -313,7 +338,7 @@ impl Editor {
 
         Layout {
             sel: Some(sel),
-            handles: !matches!(self.drag, Drag::New { .. }),
+            handles: !preview && !matches!(self.drag, Drag::New { .. }),
             label: Some((label, text)),
             bar,
             hover,
@@ -442,8 +467,10 @@ impl Editor {
             Drag::New { anchor } => {
                 let r = Rect::from_corners(anchor, p);
                 if r.w as f64 <= CLICK_SLOP && r.h as f64 <= CLICK_SLOP {
-                    // a click: the whole monitor under the pointer
-                    self.sel = self.monitors.iter().find(|m| m.rect.contains(p.0, p.1)).map(|m| m.rect);
+                    // a click: the window under it, else the whole monitor
+                    self.sel = self
+                        .window_at(anchor)
+                        .or_else(|| self.monitors.iter().find(|m| m.rect.contains(anchor.0, anchor.1)).map(|m| m.rect));
                 } else {
                     self.sel = Some(r);
                 }
@@ -514,6 +541,7 @@ mod tests {
                 Monitor { rect: Rect::new(0, 0, 2560, 1440), scale: 1.0 },
                 Monitor { rect: Rect::new(2560, 180, 1920, 1080), scale: 1.0 },
             ],
+            Vec::new(),
             false,
         )
     }
@@ -630,5 +658,53 @@ mod tests {
         assert_eq!(e.sel, Some(Rect::new(101, 110, 200, 100)));
         e.key(Key::Left, Mods { shift: true, ctrl: false });
         assert_eq!(e.sel, Some(Rect::new(101, 110, 199, 100)));
+    }
+
+    fn with_windows() -> Editor {
+        let mut e = editor();
+        e.windows = vec![
+            Rect::new(500, 500, 400, 300),  // floating, on top
+            Rect::new(10, 40, 1200, 1380),  // tiled, under it
+        ];
+        e
+    }
+
+    #[test]
+    fn hover_shows_the_window_a_click_would_take() {
+        let mut e = with_windows();
+        e.motion((600.0, 600.0));
+        let l = e.layout(None);
+        assert_eq!(l.sel, Some(Rect::new(500, 500, 400, 300)));
+        assert!(!l.handles && l.bar.is_none() && l.label.is_some());
+        e.motion((100.0, 100.0));
+        assert_eq!(e.layout(None).sel, Some(Rect::new(10, 40, 1200, 1380)));
+        e.motion((2000.0, 100.0)); // no window there
+        assert_eq!(e.layout(None), Layout { sel: None, handles: false, label: None, bar: None, hover: None, pressed: None });
+    }
+
+    #[test]
+    fn click_takes_the_topmost_window_and_drag_still_selects() {
+        let mut e = with_windows();
+        drag(&mut e, (600.0, 600.0), (601.0, 601.0), 0);
+        assert_eq!(e.sel, Some(Rect::new(500, 500, 400, 300)));
+        assert!(e.layout(None).handles && e.layout(None).bar.is_some());
+
+        drag(&mut e, (100.0, 100.0), (101.0, 100.0), 1000); // outside the selection: the window below
+        assert_eq!(e.sel, Some(Rect::new(10, 40, 1200, 1380)));
+
+        drag(&mut e, (2000.0, 100.0), (2000.0, 100.0), 2000); // no window: the monitor
+        assert_eq!(e.sel, Some(Rect::new(0, 0, 2560, 1440)));
+
+        let mut e = with_windows();
+        drag(&mut e, (600.0, 600.0), (700.0, 650.0), 0);
+        assert_eq!(e.sel, Some(Rect::new(600, 600, 100, 50)));
+    }
+
+    #[test]
+    fn instant_click_on_a_window_finishes() {
+        let mut e = with_windows();
+        e.instant = true;
+        drag(&mut e, (600.0, 600.0), (600.0, 600.0), 0);
+        assert_eq!(e.outcome, Outcome::Done(Rect::new(500, 500, 400, 300), Action::Default));
     }
 }

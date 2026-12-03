@@ -28,6 +28,11 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
   - `paint.rs` — software drawing onto the B,G,R,A frame (rounded boxes,
     circles, fontdue text). Font comes from `fc-match sans-serif`.
   - `output.rs` — save, save-as dialog, clipboard, notifications.
+  - `hyprland.rs` — IPC socket queries. `windows()` lists the snap targets,
+    topmost first. Hyprland's `visible` flag is true even on hidden
+    workspaces, and it doesn't report stacking order, so both are inferred:
+    only a monitor's active/special workspace (plus pinned) counts; order is
+    special > fullscreen > floating/pinned > tiled, then focus recency.
   - `config.rs` — `~/.config/nothings/noshot.toml` (`nothings` is the user's
     namespace for this tool family; `~/.config/noshot` is a symlink to the old
     Lua script). `noshot.example.toml` must parse to `Config::default()` — a
@@ -66,6 +71,8 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
   NOSHOT_PREVIEW_IN=/tmp/in.png NOSHOT_PREVIEW_OUT=/tmp/out.png \
     cargo test preview -- --ignored
   ```
+  Add `NOSHOT_PREVIEW_HOVER=x,y` to render the window-snap hover instead
+  (uses the live Hyprland window list; the capture is placed at 0,0).
   Captures contain whatever is on the user's screen: delete them afterwards.
 - Killing test helpers: `pgrep -f`/`pkill -f` also match the shell command
   that contains the pattern and kill it. Use a pattern that can't match
@@ -77,22 +84,22 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
 ## State and roadmap
 
 Done: freeze + region editor (move, resize, handles, arrow nudge, size label,
-action bar), `screen` / `all`, copy / save / save-as, TOML config,
-notifications with actions. Print, SUPER+Print and CTRL+Print use this binary.
+action bar), window snapping (hover highlights the window, a click takes it,
+`region.windows` turns it off), `screen` / `all`, copy / save / save-as, TOML
+config, notifications with actions. Print, SUPER+Print, CTRL+Print and
+ALT+Print (`region --instant`, in place of the Lua `window --pick`) use this
+binary.
 
-Still on the old Lua script: window pick, OCR, search, edit (satty),
-recording, replay.
+Still on the old Lua script: OCR, search, edit (satty), recording, replay.
 
 Next, in order:
-1. Window snapping: highlight the window under the pointer (Hyprland IPC
-   `j/clients` for visible workspaces), click takes it. Replaces `window --pick`.
-2. Key repeat for arrows (needs a timer, e.g. calloop), then drawing tools in
+1. Key repeat for arrows (needs a timer, e.g. calloop), then drawing tools in
    the overlay: pen, arrow, rectangle, highlighter, pixelate, undo; keyboard
    first (`P A R M B`, `Ctrl+Z`, `1`–`5` colours), drawings stored in global
    coordinates so the selection can still move. No text tool yet.
-3. OCR (tesseract) and search as overlay actions; then retire the Lua
+2. OCR (tesseract) and search as overlay actions; then retire the Lua
    screenshot code.
-4. Recording: likely gpu-screen-recorder-ui (already installed) instead of
+3. Recording: likely gpu-screen-recorder-ui (already installed) instead of
    noshot; decide before porting anything.
 
 Known gaps: rotated monitors only warn; holding an arrow key doesn't repeat.

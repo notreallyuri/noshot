@@ -60,11 +60,19 @@ pub struct Notify {
     pub errors: bool,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Default)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Region {
     /// Finish as soon as the drag ends, skipping the editing step.
     pub instant: bool,
+    /// Highlight the window under the pointer; a click takes it.
+    pub windows: bool,
+}
+
+impl Default for Region {
+    fn default() -> Self {
+        Self { instant: false, windows: true }
+    }
 }
 
 #[derive(Debug, Deserialize, PartialEq, Default)]

@@ -174,7 +174,7 @@ mod tests {
 
     fn solid(w: u32, h: u32, v: u8) -> Image {
         let mut img = Image::new(w, h);
-        for px in img.data.chunks_exact_mut(4) {
+        for px in img.data.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[v, v, v, 255]);
         }
         img

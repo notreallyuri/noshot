@@ -255,13 +255,15 @@ impl Session {
 
     /// Show the frozen frames and let the user pick a region and what to do
     /// with it. `None` when they cancel. With `instant`, letting go of the
-    /// first drag finishes straight away.
-    pub fn select(&mut self, instant: bool) -> Result<Option<(Rect, Action)>> {
+    /// first drag finishes straight away. `windows` (topmost first) are what a
+    /// click snaps to.
+    pub fn select(&mut self, windows: Vec<Rect>, instant: bool) -> Result<Option<(Rect, Action)>> {
         let qh = self.queue.handle();
         let app = &mut self.app;
         app.font = Font::system();
         app.editor = Some(Editor::new(
             app.shots.iter().map(|s| ui::Monitor { rect: s.logical, scale: s.scale() }).collect(),
+            windows,
             instant,
         ));
         let layer_shell = app.layer_shell.as_ref().ok_or_else(|| anyhow!("the compositor has no layer-shell"))?;
@@ -869,14 +871,27 @@ mod preview {
         let shot = Shot { name: "test".into(), logical: Rect::new(0, 0, info.width as i32, info.height as i32), image };
 
         let font = Font::system();
-        let mut editor = Editor::new(vec![ui::Monitor { rect: shot.logical, scale: 1.0 }], false);
-        editor.press((400.0, 300.0), 0, font.as_ref());
-        editor.motion((1100.0, 720.0));
-        editor.release((1100.0, 720.0), font.as_ref());
-        let layout = editor.layout(font.as_ref());
-        let (_, buttons) = layout.bar.clone().unwrap();
-        editor.motion((buttons[0].x + 4.0, buttons[0].y + 4.0)); // hover "Copy"
-        let layout = editor.layout(font.as_ref());
+        let monitors = vec![ui::Monitor { rect: shot.logical, scale: 1.0 }];
+        // NOSHOT_PREVIEW_HOVER=x,y: no selection, the pointer over a live
+        // Hyprland window instead (x,y are global; the capture sits at 0,0)
+        let hover = std::env::var("NOSHOT_PREVIEW_HOVER").ok().map(|v| {
+            let (x, y) = v.split_once(',').expect("x,y");
+            (x.trim().parse::<f64>().unwrap(), y.trim().parse::<f64>().unwrap())
+        });
+        let layout = if let Some(p) = hover {
+            let mut editor = Editor::new(monitors, crate::hyprland::windows().unwrap(), false);
+            editor.motion(p);
+            editor.layout(font.as_ref())
+        } else {
+            let mut editor = Editor::new(monitors, Vec::new(), false);
+            editor.press((400.0, 300.0), 0, font.as_ref());
+            editor.motion((1100.0, 720.0));
+            editor.release((1100.0, 720.0), font.as_ref());
+            let layout = editor.layout(font.as_ref());
+            let (_, buttons) = layout.bar.clone().unwrap();
+            editor.motion((buttons[0].x + 4.0, buttons[0].y + 4.0)); // hover "Copy"
+            editor.layout(font.as_ref())
+        };
 
         let mut data = shot.image.data.clone();
         for px in data.as_chunks_mut::<4>().0 {
