@@ -1,4 +1,4 @@
-//! Vector icons for the recording menu, drawn from lucide-style shapes
+//! Vector icons for the recording menu and the live strip, drawn from lucide-style shapes
 //! (24-unit design size, 2-unit round strokes) scaled to any size, so they
 //! stay crisp at scale 1 and 2.
 
@@ -8,7 +8,13 @@ use std::f32::consts::PI;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Speaker,
+    /// the speaker with a cross, for muted desktop sound
+    SpeakerOff,
     Mic,
+    /// the microphone struck through
+    MicOff,
+    /// an outlined play triangle
+    Play,
     Pointer,
     Timer,
     Gauge,
@@ -49,6 +55,17 @@ fn strokes(icon: Icon) -> Vec<Vec<P>> {
             arc(12.0, 12.0, 5.0, -45.0, 45.0),
             arc(12.0, 12.0, 10.0, -45.0, 45.0),
         ],
+        Icon::SpeakerOff => vec![
+            vec![(11.0, 5.0), (6.0, 9.0), (2.0, 9.0), (2.0, 15.0), (6.0, 15.0), (11.0, 19.0), (11.0, 5.0)],
+            vec![(22.0, 9.0), (16.0, 15.0)],
+            vec![(16.0, 9.0), (22.0, 15.0)],
+        ],
+        Icon::Play => vec![vec![(6.0, 4.0), (20.0, 12.0), (6.0, 20.0), (6.0, 4.0)]],
+        Icon::MicOff => {
+            let mut v = strokes(Icon::Mic);
+            v.push(vec![(3.0, 3.0), (21.0, 21.0)]);
+            v
+        }
         Icon::Mic => {
             // the capsule, 9..15 wide and 2..15 tall
             let mut cap = arc(12.0, 5.0, 3.0, 180.0, 360.0);
@@ -109,7 +126,10 @@ mod tests {
     fn every_icon_stays_inside_its_box_and_paints() {
         for icon in [
             Icon::Speaker,
+            Icon::SpeakerOff,
             Icon::Mic,
+            Icon::MicOff,
+            Icon::Play,
             Icon::Pointer,
             Icon::Timer,
             Icon::Gauge,

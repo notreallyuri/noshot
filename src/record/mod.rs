@@ -11,6 +11,8 @@ mod clock;
 mod gsr;
 mod menu;
 mod menu_wl;
+mod strip;
+mod strip_wl;
 
 use std::fs::File;
 use std::os::unix::process::CommandExt;

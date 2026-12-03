@@ -317,15 +317,15 @@ fn with_value(base: &[u32], extra: u32) -> Vec<u32> {
     v
 }
 
-fn inside(r: &RectF, (x, y): (f64, f64)) -> bool {
+pub(super) fn inside(r: &RectF, (x, y): (f64, f64)) -> bool {
     x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
 }
 
-fn rect(x: f64, y: f64, w: f64, h: f64) -> RectF {
+pub(super) fn rect(x: f64, y: f64, w: f64, h: f64) -> RectF {
     RectF { x, y, w, h }
 }
 
-fn keycap_w(measure: &dyn Fn(&str, f64) -> f64, key: &str) -> f64 {
+pub(super) fn keycap_w(measure: &dyn Fn(&str, f64) -> f64, key: &str) -> f64 {
     (measure(key, KEY_PX) + KEYCAP_PAD).ceil().max(KEYCAP_MIN_W)
 }
 

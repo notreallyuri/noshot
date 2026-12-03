@@ -1,5 +1,7 @@
-//! The record options menu on screen: a small layer-shell surface centred on
-//! the focused monitor, painted with `[style]`. The logic is in `menu.rs`.
+//! The record options menu (the Hub) and the live strip on screen: a small
+//! layer-shell surface centred on the focused monitor, painted with `[style]`.
+//! The logic is in `menu.rs` and `strip.rs`; `Panel` is the one thing the
+//! surface code needs to know about either, and `strip_wl.rs` paints the strip.
 //!
 //! This is its own module, with its own small `App`, rather than a mode of
 //! `wayland.rs`: that file is built around screencopy and full-monitor
@@ -42,6 +44,7 @@ use smithay_client_toolkit::{
 };
 
 use super::menu::{self, Choices, Dir, Field, Key, Menu, Outcome, Target};
+use super::strip::{self, Strip};
 use crate::config::{Record, Style};
 use crate::hyprland;
 use crate::icons::{self, Icon};
@@ -53,18 +56,131 @@ const BTN_LEFT: u32 = 0x110;
 /// Show the menu on the focused monitor and wait for the answer: the
 /// choices, or `None` when the user cancelled.
 pub fn run(style: &Style, rec: &Record) -> Result<Option<Choices>> {
+    let (font, base_px) = load_font(style);
+    let menu = Menu::new(Choices::from_config(rec), base_px, &measurer(&font));
+    match show(Panel::Hub(menu), style, font, &mut |_, _| ())? {
+        Finished::Hub(Some(Outcome::Record(c))) => Ok(Some(c)),
+        _ => Ok(None),
+    }
+}
+
+/// The font and its size in logical px (`[style] font_size` without a font).
+pub(super) fn load_font(style: &Style) -> (Option<Font>, f64) {
+    let font = Font::load(&style.font, style.font_size);
+    let base_px = font.as_ref().map_or(style.font_size, |f| f.size) as f64;
+    (font, base_px)
+}
+
+/// Text widths in logical px: the font's, or a guess without one.
+pub(super) fn measurer(font: &Option<Font>) -> impl Fn(&str, f64) -> f64 + '_ {
+    move |s: &str, px: f64| match font {
+        Some(f) => f.measure(s, px as f32) as f64,
+        None => s.chars().count() as f64 * px * 0.55,
+    }
+}
+
+/// What is on the surface.
+pub(super) enum Panel {
+    Hub(Menu),
+    Strip(Strip),
+}
+
+/// How the surface ended.
+pub(super) enum Finished {
+    Hub(Option<Outcome>),
+    /// the outcome and the auto-stop limit it left
+    Strip(Option<strip::Outcome>, Option<f64>),
+}
+
+impl Panel {
+    fn size(&self) -> (f64, f64) {
+        match self {
+            Panel::Hub(m) => m.layout().size,
+            Panel::Strip(s) => s.layout().size,
+        }
+    }
+
+    fn done(&self) -> bool {
+        match self {
+            Panel::Hub(m) => m.outcome.is_some(),
+            Panel::Strip(s) => s.outcome.is_some(),
+        }
+    }
+
+    fn finished(&self) -> Finished {
+        match self {
+            Panel::Hub(m) => Finished::Hub(m.outcome.clone()),
+            Panel::Strip(s) => Finished::Strip(s.outcome, s.stop_after()),
+        }
+    }
+
+    fn cancel(&mut self) {
+        match self {
+            Panel::Hub(m) => m.cancel(),
+            Panel::Strip(s) => s.cancel(),
+        }
+    }
+
+    fn cursor(&self) -> Cursor {
+        match self {
+            Panel::Hub(m) => m.cursor(),
+            Panel::Strip(s) => s.cursor(),
+        }
+    }
+
+    fn motion(&mut self, p: (f64, f64)) {
+        match self {
+            Panel::Hub(m) => m.motion(p),
+            Panel::Strip(s) => s.motion(p),
+        }
+    }
+
+    fn leave(&mut self) {
+        match self {
+            Panel::Hub(m) => m.leave(),
+            Panel::Strip(s) => s.leave(),
+        }
+    }
+
+    fn press(&mut self, p: (f64, f64)) {
+        match self {
+            Panel::Hub(m) => m.press(p),
+            Panel::Strip(s) => s.press(p),
+        }
+    }
+
+    fn release(&mut self, p: (f64, f64)) {
+        match self {
+            Panel::Hub(m) => m.release(p),
+            Panel::Strip(s) => s.release(p),
+        }
+    }
+
+    fn key_with(&mut self, key: Key, modified: bool) {
+        match self {
+            Panel::Hub(m) => m.key_with(key, modified),
+            Panel::Strip(s) => s.key_with(key, modified),
+        }
+    }
+
+    pub(super) fn paint(&self, canvas: &mut Canvas, font: Option<&Font>, style: &Style, s: f32) {
+        match self {
+            Panel::Hub(m) => paint(canvas, m, font, style, s),
+            Panel::Strip(st) => super::strip_wl::paint(canvas, st, font, style, s),
+        }
+    }
+}
+
+/// Show `panel` on the focused monitor and wait until it is done. After each
+/// input event, `after` sees the strip (if that is what is shown) and the
+/// actions it asks for, so a mute is switched while the strip is still open.
+/// The surface and the connection are gone, and the compositor has been told
+/// so, before this returns.
+pub(super) fn show(panel: Panel, style: &Style, font: Option<Font>, after: &mut dyn FnMut(&mut Strip, Vec<strip::Action>)) -> Result<Finished> {
     let conn = Connection::connect_to_env().context("connecting to the Wayland display")?;
     let (globals, mut queue) = registry_queue_init::<App>(&conn).context("reading Wayland globals")?;
     let qh = queue.handle();
     let mut event_loop = EventLoop::<App>::try_new().context("creating the event loop")?;
-
-    let font = Font::load(&style.font, style.font_size);
-    let measure = |s: &str, px: f64| match &font {
-        Some(f) => f.measure(s, px as f32) as f64,
-        None => s.chars().count() as f64 * px * 0.55,
-    };
-    let base_px = font.as_ref().map_or(style.font_size, |f| f.size) as f64;
-    let menu = Menu::new(Choices::from_config(rec), base_px, &measure);
 
     let mut app = App {
         qh: qh.clone(),
@@ -85,7 +201,7 @@ pub fn run(style: &Style, rec: &Record) -> Result<Option<Choices>> {
         cursor: None,
         font,
         style: style.clone(),
-        menu,
+        panel,
         scale: 1.0,
         configured: false,
         dirty: true,
@@ -104,11 +220,15 @@ pub fn run(style: &Style, rec: &Record) -> Result<Option<Choices>> {
         (Some((_, info)), None) => output_scale(info).round().max(1.0),
         _ => 1.0,
     };
-    let (w, h) = app.menu.layout().size;
+    let (w, h) = app.panel.size();
     let (w, h) = (w.ceil() as u32, h.ceil() as u32);
 
     let surface = app.compositor.create_surface(&qh);
-    let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("noshot-menu"), output.as_ref().map(|(o, _)| o));
+    let namespace = match app.panel {
+        Panel::Hub(_) => "noshot-menu",
+        Panel::Strip(_) => "noshot-strip",
+    };
+    let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some(namespace), output.as_ref().map(|(o, _)| o));
     // no anchors: the compositor centres it on the output
     layer.set_anchor(Anchor::empty());
     layer.set_exclusive_zone(-1);
@@ -122,8 +242,15 @@ pub fn run(style: &Style, rec: &Record) -> Result<Option<Choices>> {
         .insert(event_loop.handle())
         .map_err(|e| anyhow!("adding the Wayland connection to the event loop: {e}"))?;
 
-    while app.menu.outcome.is_none() {
+    while !app.panel.done() {
         event_loop.dispatch(None, &mut app)?;
+        if let Panel::Strip(strip) = &mut app.panel {
+            let actions = strip.take_actions();
+            if !actions.is_empty() {
+                after(strip, actions);
+                app.changed();
+            }
+        }
     }
 
     // take it all down, and make sure the compositor has seen that, before
@@ -144,16 +271,12 @@ pub fn run(style: &Style, rec: &Record) -> Result<Option<Choices>> {
         k.release();
     }
     conn.roundtrip()?;
-    let outcome = app.menu.outcome.take();
+    let finished = app.panel.finished();
     drop(event_loop);
     drop(app);
     // the last handle to the connection: the socket closes here
     drop(conn);
-
-    match outcome {
-        Some(Outcome::Record(c)) => Ok(Some(c)),
-        _ => Ok(None),
-    }
+    Ok(finished)
 }
 
 struct Surface {
@@ -183,7 +306,7 @@ struct App {
     cursor: Option<Cursor>,
     font: Option<Font>,
     style: Style,
-    menu: Menu,
+    panel: Panel,
     /// physical px per logical px
     scale: f64,
     configured: bool,
@@ -229,7 +352,7 @@ impl App {
     fn changed(&mut self) {
         self.dirty = true;
         self.maybe_draw();
-        let cursor = self.menu.cursor();
+        let cursor = self.panel.cursor();
         if self.cursor != Some(cursor)
             && let (Some(shape), Some(serial)) = (&self.pointer_shape, self.enter_serial)
         {
@@ -245,8 +368,8 @@ impl App {
             && self.surface.is_some()
             && let Err(e) = self.draw()
         {
-            eprintln!("noshot: drawing the menu failed: {e:#}");
-            self.menu.cancel();
+            eprintln!("noshot: drawing failed: {e:#}");
+            self.panel.cancel();
         }
     }
 
@@ -262,7 +385,7 @@ impl App {
         let (buffer, data) = pool.create_buffer(w as i32, h as i32, stride as i32, wl_shm::Format::Argb8888)?;
         data.fill(0);
         let mut canvas = Canvas { data, width: w, height: h, translucent: true };
-        paint(&mut canvas, &self.menu, self.font.as_ref(), &self.style, self.scale as f32);
+        self.panel.paint(&mut canvas, self.font.as_ref(), &self.style, self.scale as f32);
 
         let wl = surface.layer.wl_surface();
         wl.damage_buffer(0, 0, w as i32, h as i32);
@@ -301,6 +424,48 @@ impl App {
     }
 }
 
+/// Text and key caps, shared by both panels' painting. `s` is the scale
+/// (physical px per logical px).
+pub(super) struct Ink<'a> {
+    pub font: Option<&'a Font>,
+    pub style: &'a Style,
+    pub s: f32,
+}
+
+impl Ink<'_> {
+    pub fn bx(&self, r: &RectF) -> Box2 {
+        Box2 { x: r.x as f32 * self.s, y: r.y as f32 * self.s, w: r.w as f32 * self.s, h: r.h as f32 * self.s }
+    }
+
+    /// `text` with its left edge at `x` (physical px), vertically centred in `b`.
+    pub fn text_at(&self, canvas: &mut Canvas, b: Box2, text: &str, px: f64, x: f32, c: Color) {
+        if let Some(font) = self.font {
+            let px = px as f32 * self.s;
+            canvas.text(font, text, x, baseline(font, b, px), px, c);
+        }
+    }
+
+    pub fn centred(&self, canvas: &mut Canvas, b: Box2, text: &str, px: f64, c: Color) {
+        if let Some(font) = self.font {
+            let w = font.measure(text, px as f32 * self.s);
+            self.text_at(canvas, b, text, px, b.x + (b.w - w) / 2.0, c);
+        }
+    }
+
+    /// A small key cap: a letter, "Esc", or the Enter arrow.
+    pub fn keycap(&self, canvas: &mut Canvas, r: &RectF, key: menu::TipKey) {
+        let (s, b) = (self.s, self.bx(r));
+        canvas.rounded_rect(b, 4.0 * s, Color(255, 255, 255, 26));
+        canvas.rounded_outline(b, 4.0 * s, s, Color(255, 255, 255, 36));
+        let ink = self.style.text.fade(0.75);
+        match key {
+            menu::TipKey::Char(k) => self.centred(canvas, b, &k.to_string(), menu::KEY_PX, ink),
+            menu::TipKey::Esc => self.centred(canvas, b, "Esc", menu::KEY_PX, ink),
+            menu::TipKey::Enter => icons::paint(canvas, Icon::Enter, b.x + b.w / 2.0, b.y + b.h / 2.0, 11.0 * s, ink),
+        }
+    }
+}
+
 /// Paint the menu onto a transparent, premultiplied canvas; `s` is the scale
 /// (physical px per logical px). Same look as the overlay's panels.
 fn paint(canvas: &mut Canvas, menu: &Menu, font: Option<&Font>, style: &Style, s: f32) {
@@ -311,33 +476,10 @@ fn paint(canvas: &mut Canvas, menu: &Menu, font: Option<&Font>, style: &Style, s
     let big = style.radius * s;
     let base_px = font.map_or(style.font_size, |f| f.size) as f64;
 
-    let text_at = |canvas: &mut Canvas, b: Box2, text: &str, px: f64, x: f32, c: Color| {
-        if let Some(font) = font {
-            let px = px as f32 * s;
-            canvas.text(font, text, x, baseline(font, b, px), px, c);
-        }
-    };
-    let centred = |canvas: &mut Canvas, b: Box2, text: &str, px: f64, c: Color| {
-        if let Some(font) = font {
-            let w = font.measure(text, px as f32 * s);
-            text_at(canvas, b, text, px, b.x + (b.w - w) / 2.0, c);
-        }
-    };
+    let ink = Ink { font, style, s };
+    let text_at = |canvas: &mut Canvas, b: Box2, text: &str, px: f64, x: f32, c: Color| ink.text_at(canvas, b, text, px, x, c);
     // a small key cap: a letter, "Esc", or the Enter arrow
-    let keycap = |canvas: &mut Canvas, r: &RectF, key: menu::TipKey| {
-        let b = bx(r);
-        canvas.rounded_rect(b, 4.0 * s, Color(255, 255, 255, 26));
-        canvas.rounded_outline(b, 4.0 * s, s, Color(255, 255, 255, 36));
-        let ink = style.text.fade(0.75);
-        match key {
-            menu::TipKey::Char(k) => centred(canvas, b, &k.to_string(), menu::KEY_PX, ink),
-            menu::TipKey::Esc => centred(canvas, b, "Esc", menu::KEY_PX, ink),
-            menu::TipKey::Enter => {
-                let (cx, cy) = mid(b);
-                icons::paint(canvas, Icon::Enter, cx, cy, 11.0 * s, ink);
-            }
-        }
-    };
+    let keycap = |canvas: &mut Canvas, r: &RectF, key: menu::TipKey| ink.keycap(canvas, r, key);
 
     // the same panel as the overlay's label, toolbar and action bar
     let panel = bx(&layout.panel);
@@ -480,7 +622,7 @@ fn paint(canvas: &mut Canvas, menu: &Menu, font: Option<&Font>, style: &Style, s
 }
 
 /// The baseline that vertically centres capital letters in `b`.
-fn baseline(font: &Font, b: Box2, text_px: f32) -> f32 {
+pub(super) fn baseline(font: &Font, b: Box2, text_px: f32) -> f32 {
     (b.y + (b.h + font.cap_height(text_px)) / 2.0).round()
 }
 
@@ -513,7 +655,7 @@ impl OutputHandler for App {
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        self.menu.cancel();
+        self.panel.cancel();
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
@@ -573,7 +715,7 @@ impl KeyboardHandler for App {
 
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
         if let Some(key) = Self::key_for(event.keysym, self.shift) {
-            self.menu.key_with(key, self.modified);
+            self.panel.key_with(key, self.modified);
             self.changed();
         }
     }
@@ -599,12 +741,12 @@ impl PointerHandler for App {
                 PointerEventKind::Enter { serial } => {
                     self.enter_serial = Some(serial);
                     self.cursor = None; // a new enter starts with no shape set
-                    self.menu.motion(pos);
+                    self.panel.motion(pos);
                 }
-                PointerEventKind::Leave { .. } => self.menu.leave(),
-                PointerEventKind::Motion { .. } => self.menu.motion(pos),
-                PointerEventKind::Press { button: BTN_LEFT, .. } => self.menu.press(pos),
-                PointerEventKind::Release { button: BTN_LEFT, .. } => self.menu.release(pos),
+                PointerEventKind::Leave { .. } => self.panel.leave(),
+                PointerEventKind::Motion { .. } => self.panel.motion(pos),
+                PointerEventKind::Press { button: BTN_LEFT, .. } => self.panel.press(pos),
+                PointerEventKind::Release { button: BTN_LEFT, .. } => self.panel.release(pos),
                 _ => continue,
             }
             self.changed();
