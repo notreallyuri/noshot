@@ -131,6 +131,16 @@ records and forwards its screenshot modes here.
     Choices go onto a copy of `[record]`; cancel exits 1 quietly. The menu is closed and
     the connection dropped before gsr starts. `--duration` / `[record] duration` auto-stop
     through the `__record-timer` helper, counted in *recorded* time (see Clock file).
+    **Region recording** (`--region`, `region.rs` = pure geometry): a target flag like `--focused`
+    (skips the Hub; conflicts with `--pick/--window/--focused/--output`; record-only). No value:
+    `ui::Mode::Record` of the same `Editor` (select/move/resize/nudge/snap, Enter or double-click =
+    Record, Esc = Cancel; no toolbar, tools, copy/save/search/text keys; bar `Record · Cancel`,
+    Record filled with `[style] record`, ink `on_accent`), shown by `record::pick_region`
+    (screenshot lock held while up, overlay and connection gone before gsr starts). A value
+    (`--region=WxH+X+Y` or slurp's `"X,Y WxH"`) skips the overlay and must lie inside one monitor
+    (error otherwise); an overlay selection spanning monitors is cut to the monitor it covers
+    most (gsr records one monitor). Sizes are rounded down to even. gsr gets
+    `-w region -region WxH+X+Y` (logical coordinates, negative offsets as `+-900`).
   - `output.rs` — save, save-as dialog, clipboard, notifications.
   - `hyprland.rs` — IPC socket queries. `windows()` lists the snap targets,
     topmost first. Hyprland's `visible` flag is true even on hidden
@@ -247,7 +257,7 @@ script still does replay). Pause (`record-pause`), PipeWire audio routing, the l
 `record-menu` are done too (the keybind for `record-menu` is still to be added).
 
 Next, in order:
-1. Recording: region overlay variant (`--region`), then phase 3
-   (replay), phase 4 (switch over); see `docs/recording.md`.
+1. Recording: phase 3 (replay), phase 4 (switch over); see `docs/recording.md`.
+   (Region recording, `--region`, is done; it has no keybind yet.)
 
 Known gaps: rotated monitors only warn.

@@ -56,6 +56,27 @@ pub enum Outcome {
     Cancelled,
 }
 
+/// What the editor is for: a screenshot (drawing, copy, save, search, text) or
+/// picking the region of a screen recording (selection only, `Record · Cancel`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Screenshot,
+    Record,
+}
+
+/// The action bar's buttons for `mode`; `None` is Cancel. In record mode the
+/// first button's action (`Action::Default`) is "start recording".
+pub fn buttons(mode: Mode) -> &'static [(&'static str, Option<Action>)] {
+    match mode {
+        Mode::Screenshot => &BUTTONS,
+        Mode::Record => &RECORD_BUTTONS,
+    }
+}
+
+const RECORD_BUTTONS: [(&str, Option<Action>); 2] =
+    [("Record", Some(Action::Default)), ("Cancel", None)];
+
 pub const BUTTONS: [(&str, Option<Action>); 5] = [
     ("Copy", Some(Action::Copy)),
     ("Save", Some(Action::Save)),
@@ -265,6 +286,7 @@ pub struct Toolbar {
 /// Everything there is to paint, in logical coordinates.
 #[derive(Debug, PartialEq)]
 pub struct Layout {
+    pub mode: Mode,
     /// the selection, or the window a click would take when there is none
     pub sel: Option<Rect>,
     pub handles: bool,
@@ -342,6 +364,7 @@ enum Hit {
 }
 
 pub struct Editor {
+    mode: Mode,
     monitors: Vec<Monitor>,
     desktop: Rect,
     /// windows a click can take, topmost first
@@ -386,6 +409,7 @@ impl Editor {
             .filter_map(|w| w.intersect(&desktop))
             .collect();
         Self {
+            mode: Mode::Screenshot,
             monitors,
             desktop,
             windows,
@@ -402,6 +426,13 @@ impl Editor {
             live: None,
             outcome: Outcome::Pending,
         }
+    }
+
+    /// Pick a recording region instead of taking a screenshot: no drawing,
+    /// no toolbar, only `Record` and `Cancel` (Enter and a double-click record).
+    pub fn with_mode(mut self, mode: Mode) -> Self {
+        self.mode = mode;
+        self
     }
 
     /// Start in drawing mode: `tool` is activated as soon as the first
@@ -466,6 +497,7 @@ impl Editor {
         let candidate = self.candidate();
         let Some(sel) = self.sel.or(candidate) else {
             return Layout {
+                mode: self.mode,
                 sel: None,
                 handles: false,
                 label: None,
@@ -489,7 +521,7 @@ impl Editor {
 
         // the action bar: below, else above, else inside along the bottom
         let bar = idle.then(|| {
-            let widths: Vec<f64> = BUTTONS
+            let widths: Vec<f64> = buttons(self.mode)
                 .iter()
                 .map(|(s, _)| text_width(font, s) + 2.0 * BUTTON_PAD_X)
                 .collect();
@@ -565,7 +597,7 @@ impl Editor {
         };
 
         // the toolbar sits right after the label, on the same top and bottom edges
-        let tools = idle.then(|| {
+        let tools = (idle && self.mode == Mode::Screenshot).then(|| {
             let slots = Item::ROW.len() as f64;
             let gaps = Item::ROW.iter().filter(|i| i.is_none()).count() as f64;
             let w = (slots - gaps) * TOOL_SIZE + gaps * TOOL_GROUP_GAP + 2.0 * TOOL_PAD;
@@ -651,6 +683,7 @@ impl Editor {
         });
 
         Layout {
+            mode: self.mode,
             sel: Some(sel),
             handles: !preview && !matches!(self.drag, Drag::New { .. } | Drag::Draw),
             label: Some((label, text)),
@@ -846,7 +879,7 @@ impl Editor {
                 } else {
                     self.sel = Some(r);
                 }
-                if self.sel.is_some() && self.tool.is_none() {
+                if self.sel.is_some() && self.tool.is_none() && self.mode == Mode::Screenshot {
                     self.tool = self.start_tool.take();
                 }
                 if self.instant {
@@ -855,7 +888,7 @@ impl Editor {
             }
             Drag::Button(i) => {
                 if self.hit(p, font) == Hit::Button(i) {
-                    match BUTTONS[i].1 {
+                    match buttons(self.mode)[i].1 {
                         Some(action) => self.finish(action),
                         None => self.outcome = Outcome::Cancelled,
                     }
@@ -895,6 +928,22 @@ impl Editor {
     }
 
     pub fn key(&mut self, key: Key, mods: Mods) {
+        // picking a recording region: selection, Enter and Escape only
+        if self.mode == Mode::Record
+            && matches!(
+                key,
+                Key::Tool(_)
+                    | Key::Color(_)
+                    | Key::Undo
+                    | Key::Redo
+                    | Key::Copy
+                    | Key::Save
+                    | Key::Search
+                    | Key::Text
+            )
+        {
+            return;
+        }
         match key {
             Key::Escape => {
                 if self.drag == Drag::Draw {
@@ -1089,6 +1138,130 @@ mod tests {
         assert!(label.y >= 0.0);
     }
 
+    fn recorder() -> Editor {
+        editor().with_mode(Mode::Record)
+    }
+
+    #[test]
+    fn record_mode_bar_is_record_and_cancel_with_no_toolbar() {
+        let mut e = recorder();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        let layout = e.layout(None);
+        assert_eq!(layout.mode, Mode::Record);
+        assert!(layout.tools.is_none());
+        let (_, buttons) = layout.bar.unwrap();
+        assert_eq!(buttons.len(), 2);
+        assert_eq!(
+            buttons_of(Mode::Record),
+            vec![("Record", true), ("Cancel", false)]
+        );
+        // the screenshot editor still has its toolbar and five buttons
+        let mut s = editor();
+        drag(&mut s, (100.0, 100.0), (300.0, 200.0), 0);
+        let l = s.layout(None);
+        assert!(l.tools.is_some());
+        assert_eq!(l.bar.unwrap().1.len(), 5);
+    }
+
+    fn buttons_of(mode: Mode) -> Vec<(&'static str, bool)> {
+        buttons(mode)
+            .iter()
+            .map(|(l, a)| (*l, a.is_some()))
+            .collect()
+    }
+
+    #[test]
+    fn record_button_cancel_button_enter_escape_and_double_click() {
+        let m = Mods::default();
+        let area = Rect::new(100, 100, 200, 100);
+
+        let mut e = recorder();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        let (_, b) = e.layout(None).bar.unwrap();
+        let p = (b[0].x + 5.0, b[0].y + 5.0);
+        e.press(p, 5000, None);
+        e.release(p, None);
+        assert_eq!(e.outcome, Outcome::Done(area, Action::Default));
+
+        let mut e = recorder();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        let (_, b) = e.layout(None).bar.unwrap();
+        let p = (b[1].x + 5.0, b[1].y + 5.0);
+        e.press(p, 5000, None);
+        e.release(p, None);
+        assert_eq!(e.outcome, Outcome::Cancelled);
+
+        let mut e = recorder();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        e.key(Key::Enter, m);
+        assert_eq!(e.outcome, Outcome::Done(area, Action::Default));
+
+        let mut e = recorder();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        e.key(Key::Escape, m);
+        assert_eq!(e.outcome, Outcome::Cancelled);
+
+        let mut e = recorder();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        e.press((200.0, 150.0), 1000, None);
+        e.release((200.0, 150.0), None);
+        e.press((200.0, 150.0), 1200, None);
+        assert_eq!(e.outcome, Outcome::Done(area, Action::Default));
+    }
+
+    #[test]
+    fn record_mode_ignores_drawing_and_screenshot_keys() {
+        let m = Mods::default();
+        for key in [
+            Key::Tool(Tool::Pen),
+            Key::Color(2),
+            Key::Undo,
+            Key::Redo,
+            Key::Copy,
+            Key::Save,
+            Key::Search,
+            Key::Text,
+        ] {
+            let mut e = recorder().with_start_tool(Some(Tool::Pen));
+            drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+            e.key(key, m);
+            assert_eq!(e.outcome, Outcome::Pending, "{key:?}");
+            assert_eq!(e.tool, None, "{key:?}");
+        }
+        // a drag inside the selection moves it, it doesn't draw
+        let mut e = recorder().with_start_tool(Some(Tool::Pen));
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        drag(&mut e, (200.0, 150.0), (250.0, 170.0), 5000);
+        assert_eq!(e.sel, Some(Rect::new(150, 120, 200, 100)));
+        assert!(e.strokes().is_empty());
+    }
+
+    #[test]
+    fn record_mode_keeps_selection_editing_and_window_snapping() {
+        let m = Mods::default();
+        let mut e = recorder();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        e.key(Key::Right, Mods { ctrl: true, ..m });
+        e.key(Key::Down, Mods { shift: true, ..m });
+        assert_eq!(e.sel, Some(Rect::new(110, 100, 200, 101)));
+        // a click takes the window under it
+        let mut w = Editor::new(
+            vec![Monitor {
+                rect: Rect::new(0, 0, 1000, 800),
+                scale: 1.0,
+            }],
+            vec![Rect::new(50, 60, 400, 300)],
+            false,
+        )
+        .with_mode(Mode::Record);
+        w.motion((100.0, 100.0));
+        assert_eq!(w.layout(None).sel, Some(Rect::new(50, 60, 400, 300)));
+        w.press((100.0, 100.0), 0, None);
+        w.release((100.0, 100.0), None);
+        assert_eq!(w.sel, Some(Rect::new(50, 60, 400, 300)));
+        assert!(w.layout(None).tools.is_none());
+    }
+
     #[test]
     fn buttons_trigger_on_release() {
         let mut e = editor();
@@ -1225,6 +1398,7 @@ mod tests {
         assert_eq!(
             e.layout(None),
             Layout {
+                mode: Mode::Screenshot,
                 sel: None,
                 handles: false,
                 label: None,

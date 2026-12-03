@@ -179,6 +179,25 @@ everything the Lua script does today, so the Lua script can be dropped.
 - The strip paints with the same fonts as the Hub, and "semibold" is the one
   font drawn twice a fraction of a pixel apart (only one weight is loaded).
 
+### Facts found while building region recording
+
+- **Coordinates:** `-region WxH+X+Y`; gsr's man page calls it "compatible with slurp", i.e.
+  logical global compositor coordinates, the space noshot selects in, so no conversion is done.
+  All monitors here are scale 1, so scaling could not be tested; if a scaled monitor turns out
+  to want physical pixels, convert in `region.rs`. A negative offset works (`640x360+400+-900`
+  on HDMI-A-1, above DP-1, gave a 640x360 clip).
+- **Odd sizes:** gsr rounds up itself (301x201 gave a 302x202 file). noshot rounds down to even
+  first, so a 641x361 region is exactly 640x360 (ffprobe on a real clip).
+- **Spanning monitors:** gsr accepts a region across two monitors (400x300 over DP-1 and DP-2
+  gave a 400x300 file, no error) but records the monitor holding the region's position, so the
+  far part cannot be trusted. Decision: a recording covers one monitor. The overlay lets a drag
+  cross monitors and cuts the selection to the monitor it covers most on Record; the direct
+  `--region=...` form fails with a clear error instead.
+- The state file and notifications are unchanged (`mode=record`, `backend=gpu`); nothing in it
+  is region-specific, so the Noctalia widget needs no change.
+- Recording variant of the overlay: the editor's `Mode::Record`; the preview test renders it
+  with `NOSHOT_PREVIEW_RECORD=1` (the input PNG must be RGBA).
+
 ## Architecture
 
 - **No noshot daemon.** gsr itself is the long-running process. Every
@@ -277,7 +296,8 @@ clean, merged to `main` before the next one starts.
       recorded time).
    3. **Live strip + `record-menu` + PipeWire audio routing.** *Done.*
    4. **Region recording** (the rest of the old phase 2): the overlay's
-      recording variant for regions (`--region`).
+      recording variant for regions (`--region`). *Done* (see "Facts found while
+      building region recording").
 3. **Replay.** `replay` (toggle; `-r`, `-ro`, `-replay-storage`; target from
    `replay_target`, focused monitor by default),
    `replay-save` (`--seconds` via the socket), notifications with the saved

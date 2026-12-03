@@ -11,6 +11,7 @@ mod clock;
 mod gsr;
 mod menu;
 mod menu_wl;
+mod region;
 mod strip;
 mod strip_wl;
 
@@ -24,7 +25,10 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::config::{self, Config, Record, RecordTarget};
+use crate::image::Rect;
 use crate::{hyprland, output};
+
+pub use region::RegionArg;
 
 /// What the recording is of.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +38,9 @@ pub enum Target {
         restore: bool,
     },
     Monitor(String),
+    /// A rectangle of one monitor, in logical compositor coordinates, with
+    /// even sides (`region.rs`).
+    Region(Rect),
 }
 
 /// noshot's description of one recording, independent of the engine.
@@ -90,6 +97,8 @@ pub struct Args {
     /// `--pick` or `--window`: the portal's picker.
     pub pick: bool,
     pub focused: bool,
+    /// `--region`: pick it in the overlay, or give it as geometry.
+    pub region: Option<RegionArg>,
     pub audio: bool,
     pub mic: bool,
     pub cursor: bool,
@@ -113,6 +122,7 @@ impl Args {
         self.output.is_none()
             && !self.pick
             && !self.focused
+            && self.region.is_none()
             && !self.audio
             && !self.mic
             && !self.cursor
@@ -438,7 +448,8 @@ pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
                     Ok(Some(menu::Choices::from_config(rec)))
                 }
             };
-            start(&paths, &engine, args, rec, &menu, &notices)
+            let pick = || pick_region(cfg);
+            start(&paths, &engine, args, rec, &menu, &pick, &notices)
         }
     }
 }
@@ -463,6 +474,48 @@ fn pick_target(
             RecordTarget::Focused => Target::Monitor(focused()?),
         }
     })
+}
+
+/// The target of a `--region` recording; `None` when the overlay was cancelled.
+/// `monitors` are the monitors' logical rectangles (asked only for a region
+/// typed on the command line); `pick` shows the overlay and returns the
+/// selection with the monitors it was made on.
+fn region_target(
+    arg: &RegionArg,
+    monitors: impl FnOnce() -> Result<Vec<Rect>>,
+    pick: impl FnOnce() -> Result<Option<(Rect, Vec<Rect>)>>,
+) -> Result<Option<Target>> {
+    Ok(match arg {
+        RegionArg::Fixed(r) => Some(Target::Region(region::fixed(*r, &monitors()?)?)),
+        RegionArg::Pick => match pick()? {
+            Some((sel, monitors)) => Some(Target::Region(region::picked(sel, &monitors)?)),
+            None => None,
+        },
+    })
+}
+
+/// The overlay's recording variant: freeze every monitor, let the user select
+/// and press Record. Everything of it (surfaces, connection) is gone when this
+/// returns, so it can't end up in the recording. Takes the screenshot lock
+/// for as long as the overlay is up, like `region` does.
+fn pick_region(cfg: &Config) -> Result<Option<(Rect, Vec<Rect>)>> {
+    let Some(_screen) = crate::single_instance()? else {
+        bail!("another capture is already in progress");
+    };
+    let mut session = crate::wayland::Session::connect()?;
+    session.capture(None, cfg.capture.cursor)?;
+    // right after the freeze, so the rectangles match the frozen frames
+    let windows = if cfg.region.windows {
+        hyprland::windows().unwrap_or_else(|e| {
+            eprintln!("noshot: no window snapping: {e:#}");
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
+    let monitors: Vec<Rect> = session.shots().iter().map(|s| s.logical).collect();
+    let picked = session.select(windows, false, None, &cfg.style, crate::ui::Mode::Record)?;
+    Ok(picked.map(|(area, _, _)| (area, monitors)))
 }
 
 /// The config with the command line applied on top.
@@ -502,9 +555,17 @@ fn start(
     args: &Args,
     rec: &Record,
     menu: MenuFn,
+    pick_region: &dyn Fn() -> Result<Option<(Rect, Vec<Rect>)>>,
     notices: &Notices,
 ) -> Result<bool> {
-    let target = pick_target(args, rec, hyprland::focused_monitor)?;
+    let target = match &args.region {
+        // the overlay (if any) is gone once this returns, before gsr starts
+        Some(arg) => match region_target(arg, hyprland::monitors, pick_region)? {
+            Some(t) => t,
+            None => return Ok(false),
+        },
+        None => pick_target(args, rec, hyprland::focused_monitor)?,
+    };
     engine.check_target(&target)?;
     // the menu's choices go onto a copy of the config, then flags on top as
     // usual (a menu only opens when there are no flags to override)
@@ -1117,6 +1178,58 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn mons() -> Vec<Rect> {
+        vec![
+            Rect::new(0, 0, 2560, 1440),
+            Rect::new(2560, 180, 1920, 1080),
+        ]
+    }
+
+    #[test]
+    fn region_flag_skips_the_menu_and_picks_no_overlay_for_geometry() {
+        for region in [RegionArg::Pick, RegionArg::Fixed(Rect::new(0, 0, 2, 2))] {
+            assert!(
+                !Args {
+                    region: Some(region),
+                    ..Args::default()
+                }
+                .is_plain()
+            );
+        }
+    }
+
+    #[test]
+    fn region_geometry_is_checked_and_needs_no_overlay() {
+        let never = || -> Result<Option<(Rect, Vec<Rect>)>> { panic!("no overlay for geometry") };
+        let t = region_target(
+            &RegionArg::Fixed(Rect::new(100, 100, 641, 361)),
+            || Ok(mons()),
+            never,
+        )
+        .unwrap();
+        assert_eq!(t, Some(Target::Region(Rect::new(100, 100, 640, 360))));
+        let err = region_target(
+            &RegionArg::Fixed(Rect::new(2400, 500, 400, 300)),
+            || Ok(mons()),
+            never,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("single monitor"), "{err}");
+    }
+
+    #[test]
+    fn region_overlay_result_is_cut_to_a_monitor_and_cancel_is_none() {
+        let never = || -> Result<Vec<Rect>> { panic!("the overlay knows the monitors") };
+        let t = region_target(&RegionArg::Pick, never, || {
+            Ok(Some((Rect::new(2400, 500, 400, 300), mons())))
+        })
+        .unwrap();
+        assert_eq!(t, Some(Target::Region(Rect::new(2560, 500, 240, 300))));
+        let cancelled = region_target(&RegionArg::Pick, never, || Ok(None)).unwrap();
+        assert_eq!(cancelled, None);
+        assert!(region_target(&RegionArg::Pick, never, || Err(anyhow::anyhow!("boom"))).is_err());
     }
 
     #[test]

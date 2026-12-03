@@ -116,6 +116,7 @@ pub fn args(spec: &Spec, socket: &Path) -> Vec<String> {
             ]);
         }
         Target::Monitor(name) => push(&["-w", name]),
+        Target::Region(r) => push(&["-w", "region", "-region", &super::region::format(*r)]),
     }
     push(&[
         "-f",
@@ -222,6 +223,8 @@ impl Engine for Gsr {
     fn check_target(&self, target: &Target) -> Result<()> {
         match target {
             Target::Portal { .. } => self.check_portal(),
+            // checked against the monitors when it was made (region.rs)
+            Target::Region(_) => Ok(()),
             Target::Monitor(name) => match self.monitors() {
                 Some(list) if !list.contains(name) => {
                     bail!("no monitor named {name:?}; available: {}", list.join(", "))
@@ -413,6 +416,20 @@ mod tests {
         assert_eq!(
             line(&a),
             format!("-w DP-1 -f 60 -q very_high -k h264 -cursor yes {TAIL}")
+        );
+    }
+
+    #[test]
+    fn region_command_line() {
+        let a = args(
+            &spec(Target::Region(crate::image::Rect::new(400, -900, 640, 360))),
+            Path::new("/run/s.sock"),
+        );
+        assert_eq!(
+            line(&a),
+            format!(
+                "-w region -region 640x360+400+-900 -f 60 -q very_high -k h264 -cursor yes {TAIL}"
+            )
         );
     }
 

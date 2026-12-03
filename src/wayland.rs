@@ -301,13 +301,15 @@ impl Session {
     /// Show the frozen frames and let the user pick a region and what to do
     /// with it. `None` when they cancel. With `instant`, letting go of the
     /// first drag finishes straight away. `windows` (topmost first) are what a
-    /// click snaps to.
+    /// click snaps to. `mode` is the screenshot editor, or the recording variant
+    /// (selection only, `Record · Cancel`).
     pub fn select(
         &mut self,
         windows: Vec<Rect>,
         instant: bool,
         edit: Option<Tool>,
         style: &Style,
+        mode: ui::Mode,
     ) -> Result<Option<(Rect, Action, Vec<Stroke>)>> {
         let qh = self.app.qh.clone();
         let app = &mut self.app;
@@ -325,6 +327,7 @@ impl Session {
                 windows,
                 instant,
             )
+            .with_mode(mode)
             .with_start_tool(edit),
         );
         let layer_shell = app
@@ -784,17 +787,29 @@ fn paint_layout(
 
     if let Some((bar, buttons)) = &layout.bar {
         panel(canvas, to_box(*bar), big);
-        for (i, (rect, (label, action))) in buttons.iter().zip(ui::BUTTONS).enumerate() {
+        let recording = layout.mode == ui::Mode::Record;
+        for (i, (rect, (label, action))) in buttons.iter().zip(ui::buttons(layout.mode)).enumerate()
+        {
             let b = to_box(*rect);
-            let primary = action == Some(Action::Copy);
+            // Copy in the screenshot editor, Record (in the record colour) when picking a region
+            let primary = if recording {
+                i == 0
+            } else {
+                *action == Some(Action::Copy)
+            };
             let (down, over) = (layout.pressed == Some(i), layout.hover == Some(i));
             if primary {
-                let c = if down {
-                    style.accent.mix(Color::BLACK, 0.2)
-                } else if over {
-                    style.accent.mix(Color::WHITE, 0.12)
+                let fill = if recording {
+                    style.record
                 } else {
                     style.accent
+                };
+                let c = if down {
+                    fill.mix(Color::BLACK, 0.2)
+                } else if over {
+                    fill.mix(Color::WHITE, 0.12)
+                } else {
+                    fill
                 };
                 canvas.rounded_rect(b, small, c);
             } else if down {
@@ -1424,12 +1439,19 @@ mod preview {
                 y.trim().parse::<f64>().unwrap(),
             )
         });
+        // NOSHOT_PREVIEW_RECORD=1: the recording variant (selection only, Record · Cancel)
+        let mode = if std::env::var("NOSHOT_PREVIEW_RECORD").is_ok() {
+            ui::Mode::Record
+        } else {
+            ui::Mode::Screenshot
+        };
         let layout = if let Some(p) = hover {
-            let mut editor = Editor::new(monitors, crate::hyprland::windows().unwrap(), false);
+            let mut editor =
+                Editor::new(monitors, crate::hyprland::windows().unwrap(), false).with_mode(mode);
             editor.motion(p);
             editor.layout(font.as_ref())
         } else {
-            let mut editor = Editor::new(monitors, Vec::new(), false);
+            let mut editor = Editor::new(monitors, Vec::new(), false).with_mode(mode);
             editor.press((400.0, 300.0), 0, font.as_ref());
             editor.motion((1100.0, 720.0));
             editor.release((1100.0, 720.0), font.as_ref());

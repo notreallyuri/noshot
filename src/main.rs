@@ -36,7 +36,7 @@ struct Cli {
     mode: Mode,
 
     /// Monitor for `screen` (default: the focused one) or `record`.
-    #[arg(long, short, conflicts_with_all = ["pick", "window", "focused"])]
+    #[arg(long, short, conflicts_with_all = ["pick", "window", "focused", "region"])]
     output: Option<String>,
 
     /// Include the mouse pointer (`record`: on unless the config says otherwise).
@@ -54,6 +54,21 @@ struct Cli {
     /// `record`: the focused monitor, no dialog.
     #[arg(long)]
     focused: bool,
+
+    /// `record`: one region of one monitor. Without a value, select it on a
+    /// frozen overlay (Record or Enter starts, Escape cancels); with one,
+    /// `--region=800x600+100+50` (or `--region="100,50 800x600"`, slurp's
+    /// format; logical coordinates), no overlay. A selection across monitors
+    /// is cut to the monitor it covers most; odd sizes are rounded down to even.
+    #[arg(
+        long,
+        value_name = "WxH+X+Y",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "",
+        conflicts_with_all = ["pick", "window", "focused"]
+    )]
+    region: Option<String>,
 
     /// `record`: also record the desktop's sound.
     #[arg(long)]
@@ -193,6 +208,7 @@ fn misplaced_flags(cli: &Cli) -> Option<String> {
             ("--pick", cli.pick),
             ("--window", cli.window),
             ("--focused", cli.focused),
+            ("--region", cli.region.is_some()),
             ("--audio", cli.audio),
             ("--mic", cli.mic),
             ("--no-cursor", cli.no_cursor),
@@ -341,10 +357,26 @@ fn main() -> ExitCode {
 /// `record`, `record-menu`, `record-stop`, `record-pause` and `status`: no screenshot settings, no overlay,
 /// and not the screenshot lock — a screenshot during a recording must work.
 fn record_main(command: record::Command, cli: &Cli, cfg: &Config) -> ExitCode {
+    let region = match cli
+        .region
+        .as_deref()
+        .map(record::RegionArg::parse)
+        .transpose()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("noshot: {e:#}");
+            if !cli.no_notify && cfg.notify.errors {
+                output::notify_error_as("Recording failed", &format!("{e:#}"));
+            }
+            return ExitCode::FAILURE;
+        }
+    };
     let args = record::Args {
         output: cli.output.clone(),
         pick: cli.pick || cli.window,
         focused: cli.focused,
+        region,
         audio: cli.audio,
         mic: cli.mic,
         cursor: cli.cursor,
@@ -440,7 +472,7 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
                 Vec::new()
             };
             let Some((area, chosen, strokes)) =
-                session.select(windows, s.instant, s.edit, &s.style)?
+                session.select(windows, s.instant, s.edit, &s.style, ui::Mode::Screenshot)?
             else {
                 return Ok(false);
             };
@@ -585,4 +617,56 @@ fn text(image: &Image, s: &Settings) -> Result<()> {
         output::notify("OCR — text copied", &ocr::preview(&text, 120), None);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("noshot").chain(args.iter().copied()))
+    }
+
+    fn region_of(args: &[&str]) -> Option<String> {
+        parse(args).unwrap().region
+    }
+
+    #[test]
+    fn region_flag_forms() {
+        assert_eq!(region_of(&["record", "--region"]).as_deref(), Some(""));
+        assert_eq!(
+            region_of(&["record", "--region=800x600+1+2"]).as_deref(),
+            Some("800x600+1+2")
+        );
+        assert_eq!(
+            region_of(&["record", "--region=1,2 800x600"]).as_deref(),
+            Some("1,2 800x600")
+        );
+        assert_eq!(region_of(&["record"]), None);
+        // a value attaches only with `=`, so a following word is still the mode
+        let cli = parse(&["--region", "record"]).unwrap();
+        assert!(matches!(cli.mode, Mode::Record) && cli.region.as_deref() == Some(""));
+    }
+
+    #[test]
+    fn region_conflicts_with_the_other_targets() {
+        for other in [
+            &["--pick"][..],
+            &["--window"],
+            &["--focused"],
+            &["--output", "DP-1"],
+        ] {
+            let mut args = vec!["record", "--region"];
+            args.extend(other);
+            let err = parse(&args).err().unwrap_or_else(|| panic!("{other:?}"));
+            assert!(err.to_string().contains("cannot be used with"), "{err}");
+        }
+    }
+
+    #[test]
+    fn region_is_record_only() {
+        let problem = misplaced_flags(&parse(&["region", "--region"]).unwrap()).unwrap();
+        assert!(problem.contains("--region"), "{problem}");
+        assert!(misplaced_flags(&parse(&["record", "--region"]).unwrap()).is_none());
+    }
 }

@@ -94,6 +94,12 @@ struct Client {
     focus_history_id: i64,
 }
 
+/// Every monitor's rectangle in logical compositor coordinates.
+pub fn monitors() -> Result<Vec<Rect>> {
+    let monitors: Vec<MonitorInfo> = serde_json::from_str(&request("j/monitors")?)?;
+    Ok(monitors.iter().map(MonitorInfo::logical).collect())
+}
+
 /// Every window that can be seen on some monitor, topmost first, clipped to
 /// its monitor, in logical compositor coordinates.
 pub fn windows() -> Result<Vec<Rect>> {
