@@ -57,7 +57,7 @@ records and forwards its screenshot modes here.
     tested. Runs after the overlay closes, like save/search; the text goes to
     the clipboard via `output::copy_text`. Models are downloaded on first use
     (see Library notes).
-  - `record/` — screen recording (`record`, `record-stop`, `status`), engine
+  - `record/` — screen recording (`record`, `record-stop`, `record-pause`, `status`), engine
     gpu-screen-recorder (gsr). `mod.rs`: commands, `Spec` (noshot's job
     description), `Engine` trait, state file, status JSON; `gsr.rs`: command
     line, detached spawn, IPC client (`-ipc` socket). No daemon: gsr is the
@@ -75,6 +75,17 @@ records and forwards its screenshot modes here.
     `/proc`: start time from stat field 22 + btime) by toggle, `record-stop` and
     `status` (status only when the lock is free: a starting recorder looks the same);
     `Gsr::start` refuses to delete the socket of a live recorder.
+    **Pause:** `record-pause` toggles (`Engine::set_paused`: IPC `set-paused` with a bool
+    `data`; with no socket, an adopted/Lua recorder, SIGUSR2 only when the wanted state differs
+    from the state file's `paused`), sets `paused` in the state file and notifies Paused /
+    Resumed (`--no-notify` silences; the replay buffer can't pause). `status` `elapsed` stays
+    wall time since `start` (as in Lua: it keeps counting while paused). Stopping while paused
+    works directly (checked), no resume needed.
+    **Clock file** `$XDG_RUNTIME_DIR/noshot-record.json` (`clock.rs`, noshot-only, atomic
+    writes; the state file gets no new keys): `{"paused_total", "paused_since"|null,
+    "stop_after"|null}`, seconds as floats, epoch for `paused_since`. `Clock::active_secs`
+    is the recorded time; a missing file means nothing paused, no auto-stop. Removed with
+    the state file (stop, stale cleanup). The saved notification shows recorded time.
     `[record]` config; record-only flags are rejected with screenshot modes
     and vice versa (`main::misplaced_flags`).
   - `record/` — screen recording through gpu-screen-recorder (`docs/recording.md`).
@@ -94,7 +105,7 @@ records and forwards its screenshot modes here.
     The planned `record-menu` live strip is described in `docs/recording.md` (not built yet).
     Choices go onto a copy of `[record]`; cancel exits 1 quietly. The menu is closed and
     the connection dropped before gsr starts. `--duration` / `[record] duration` auto-stop
-    through the `__record-timer` helper.
+    through the `__record-timer` helper, counted in *recorded* time (see Clock file).
   - `output.rs` — save, save-as dialog, clipboard, notifications.
   - `hyprland.rs` — IPC socket queries. `windows()` lists the snap targets,
     topmost first. Hyprland's `visible` flag is true even on hidden
@@ -112,10 +123,13 @@ records and forwards its screenshot modes here.
   - `__serve-clipboard` — Wayland clipboards are served by the process that
     set them, so (like wl-copy) a helper owns it. The parent only reports
     "copied" after the helper prints `ok`, i.e. after it really owns it.
-  - `__record-timer pid start secs saved info binary` — sleeps until `start + secs`,
-    then runs the normal stop path only if the state file still names that pid and start
-    (`record::same_recording`). The state file format is untouched; it is not told
-    anything else.
+  - `__record-timer pid start saved info binary` — polls every 500 ms: reads the state file
+    and the clock file and decides with the pure `clock::timer_decision`: stop once
+    `active_secs >= stop_after` (paused time doesn't count), keep waiting, or exit quietly if
+    the recording is gone/replaced (`record::same_recording`: same pid and start) or
+    `stop_after` is null. The limit is not an argument: anything that rewrites `stop_after`
+    in the clock file (a future live strip) changes or cancels the auto-stop. The stop re-checks
+    the decision under the record lock.
   - `__notify-saved` — shows the "saved" notification and handles
     Open / Show in folder / Delete; self-exits after 10 min.
 - **Single instance:** a kernel file lock (`File::try_lock`) on
@@ -192,16 +206,16 @@ binary.
 The Lua script's screenshot code is retired: `~/.local/bin/noshot` (Lua) only
 does recording / replay (`record`, `replay`, ...) and forwards `region`,
 `screen`, `window`, `all` (translated flags, `noshot/forward.lua`) to this
-binary. Still on the Lua script: pause, replay (record, record-stop, status are in this binary but the keybinds still call the Lua script until phase 4).
+binary. Still on the Lua script: replay (record, record-stop, record-pause, status are in this binary but the keybinds still call the Lua script until phase 4).
 
 Recording (gpu-screen-recorder, plan in `docs/recording.md`): phase 1 done
 (`record` toggle with the portal picker by default, `--pick` / `--window` /
 `--focused` / `--output`, `--audio`, `--mic`, `--no-cursor`, `--fps`,
 `--quality`, `--codec`, `record-stop`, `status`, `[record]` config; the Lua
-script still does pause and replay).
+script still does replay). Pause (`record-pause`) is done too.
 
 Next, in order:
-1. Recording phase 2 (region overlay variant, `record-pause`), then phase 3
+1. Recording phase 2 (region overlay variant; pause is done), then phase 3
    (replay), phase 4 (switch over); see `docs/recording.md`.
 
 Known gaps: rotated monitors only warn.

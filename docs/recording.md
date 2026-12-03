@@ -134,6 +134,22 @@ everything the Lua script does today, so the Lua script can be dropped.
   the process exits right after. The man page footer says 6.1.5 while
   `--version` says 6.2.0.
 
+### Facts found while building pause
+
+- `set-paused` takes `data: true|false` and is replied to at once (`ok`, no
+  data); unlike `toggle-pause` it doesn't fail when already in that state.
+- `stop` while paused works: the clip is saved with the recorded part only
+  (paused 2 s + 1 s then stop: a 2.03 s file). No resume needed first.
+- Paused time is not in the file: a 4 s auto-stop with a 3 s pause in the
+  middle gave a 4.07 s clip (about 7 s of wall time).
+- The Lua `record-pause` sent SIGUSR2 (a toggle) and flipped `paused` in the
+  state file, always notifying. Its `status` `elapsed` is wall time since
+  `start`, so it keeps counting while paused; ours does the same. Recorded
+  time lives in the noshot-only `$XDG_RUNTIME_DIR/noshot-record.json`
+  (`paused_total`, `paused_since`, `stop_after`), never in the state file the
+  widget reads. `__record-timer` polls it, so rewriting `stop_after` changes
+  or cancels auto-stop.
+
 ## Architecture
 
 - **No noshot daemon.** gsr itself is the long-running process. Every
@@ -222,9 +238,11 @@ clean, merged to `main` before the next one starts.
    reporting. Unit-test the gsr command line and the IPC messages (against a
    fake socket); one short real recording, checked with ffprobe.
 2. **Order of work after phase 1** (decided 2026-12-03):
-   1. **The Hub** options menu (done first; no recording needed).
+   1. **The Hub** options menu (done first; no recording needed). *Done.*
    2. **Pause + `record-pause`** (`set-paused`, state file `paused`), pulled
-      forward from the old phase 2 because the live strip needs it.
+      forward from the old phase 2 because the live strip needs it. *Done*
+      (recorded-time clock in `noshot-record.json`; auto-stop counts
+      recorded time).
    3. **Live strip + `record-menu` + PipeWire audio routing.**
    4. **Region recording** (the rest of the old phase 2): the overlay's
       recording variant for regions (`--region`).
