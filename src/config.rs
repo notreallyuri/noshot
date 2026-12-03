@@ -313,6 +313,11 @@ impl Record {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Style {
+    /// Colour palette to follow: "" (none), "noctalia", or a palette JSON path.
+    /// Explicit colour keys in `[style]` still win.
+    pub theme: String,
+    /// "dark" or "light": which half of the palette file to use.
+    pub theme_mode: String,
     /// Active tool, the default button, pressed states.
     pub accent: Color,
     /// Background of the label, toolbar, action bar and tooltips.
@@ -350,6 +355,8 @@ pub struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
+            theme: String::new(),
+            theme_mode: "dark".into(),
             accent: Color(10, 132, 255, 255),
             panel: Color(28, 28, 32, 235),
             panel_border: Color(255, 255, 255, 36),
@@ -380,6 +387,11 @@ impl Style {
 
     fn validate(&self) -> Result<()> {
         anyhow::ensure!(
+            matches!(self.theme_mode.as_str(), "dark" | "light"),
+            "style.theme_mode must be \"dark\" or \"light\", not {:?}",
+            self.theme_mode
+        );
+        anyhow::ensure!(
             (0.0..=1.0).contains(&self.dim),
             "style.dim must be between 0 and 1, not {}",
             self.dim
@@ -405,6 +417,150 @@ impl Style {
             self.font_size
         );
         Ok(())
+    }
+}
+
+/// Colours a palette supplies; `None` leaves the style's colour alone.
+#[derive(Debug, Default, PartialEq, Clone, Copy)]
+pub struct ThemeColors {
+    pub accent: Option<Color>,
+    pub panel: Option<Color>,
+    pub panel_border: Option<Color>,
+    pub text: Option<Color>,
+    pub text_dim: Option<Color>,
+    pub hover: Option<Color>,
+    pub selection_border: Option<Color>,
+    pub record: Option<Color>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ThemeSource {
+    /// Community palette with this name (as written in settings.toml).
+    Community(String),
+    /// A source whose palette is not on disk.
+    Other(String),
+}
+
+/// Which palette Noctalia is using, from the text of its `settings.toml`.
+pub fn noctalia_source(settings: &str) -> Result<ThemeSource> {
+    let t: toml::Table = toml::from_str(settings).context("parsing settings.toml")?;
+    let theme = t.get("theme").and_then(|v| v.as_table());
+    let get = |k: &str| theme.and_then(|t| t.get(k)).and_then(|v| v.as_str());
+    let source = get("source").unwrap_or("");
+    if source == "community" {
+        match get("community_palette").filter(|n| !n.is_empty()) {
+            Some(n) => Ok(ThemeSource::Community(n.to_string())),
+            None => anyhow::bail!("theme.community_palette is not set"),
+        }
+    } else {
+        Ok(ThemeSource::Other(source.to_string()))
+    }
+}
+
+/// File name Noctalia stores a community palette under: everything outside
+/// `[A-Za-z0-9._-]` is `%XX` encoded.
+pub fn palette_file_name(name: &str) -> String {
+    let mut out = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out.push_str(".json");
+    out
+}
+
+/// Map a palette JSON (`dark` / `light` object) onto style colours.
+pub fn palette_colors(json: &str, mode: &str) -> Result<ThemeColors> {
+    let v: serde_json::Value = serde_json::from_str(json).context("parsing palette JSON")?;
+    let obj = v
+        .get(mode)
+        .and_then(|m| m.as_object())
+        .with_context(|| format!("palette has no {mode:?} object"))?;
+    let get = |k: &str, alpha: Option<u8>| {
+        let c = Color::parse(obj.get(k)?.as_str()?).ok()?;
+        Some(alpha.map_or(c, |a| Color(c.0, c.1, c.2, a)))
+    };
+    Ok(ThemeColors {
+        accent: get("primary", None),
+        panel: get("surface", None),
+        panel_border: get("outline_variant", Some(0x80)),
+        text: get("on_surface", None),
+        text_dim: get("on_surface_variant", Some(0x96)),
+        hover: get("on_surface", Some(0x1e)),
+        selection_border: get("secondary", None),
+        record: get("error", None),
+    })
+}
+
+impl Style {
+    /// Apply theme colours to every colour the user did not write in `[style]`
+    /// (`explicit` holds the keys that were written).
+    pub fn apply_theme(&mut self, t: &ThemeColors, explicit: &[String]) {
+        let set = |dst: &mut Color, key: &str, v: Option<Color>| {
+            if let (Some(c), false) = (v, explicit.iter().any(|k| k == key)) {
+                *dst = c;
+            }
+        };
+        set(&mut self.accent, "accent", t.accent);
+        set(&mut self.panel, "panel", t.panel);
+        set(&mut self.panel_border, "panel_border", t.panel_border);
+        set(&mut self.text, "text", t.text);
+        set(&mut self.text_dim, "text_dim", t.text_dim);
+        set(&mut self.hover, "hover", t.hover);
+        set(&mut self.selection_border, "selection_border", t.selection_border);
+        set(&mut self.record, "record", t.record);
+    }
+
+    /// Read the theme named by `self.theme` (if any) and apply it. Problems are
+    /// warned about once and leave the colours as they are.
+    pub fn resolve_theme(&mut self, explicit: &[String]) {
+        if self.theme.is_empty() {
+            return;
+        }
+        match self.read_theme() {
+            Ok(Some(t)) => self.apply_theme(&t, explicit),
+            Ok(None) => {}
+            Err(e) => eprintln!("noshot: theme ignored: {e:#}"),
+        }
+    }
+
+    fn read_theme(&self) -> Result<Option<ThemeColors>> {
+        let read = |p: &Path| {
+            std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))
+        };
+        let path = if self.theme == "noctalia" {
+            let state = std::env::var_os("XDG_STATE_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state"))
+                })
+                .context("no state directory")?
+                .join("noctalia");
+            let settings = state.join("settings.toml");
+            match noctalia_source(&read(&settings)?)
+                .with_context(|| format!("in {}", settings.display()))?
+            {
+                ThemeSource::Community(n) => state
+                    .join("community-palettes")
+                    .join(palette_file_name(&n)),
+                ThemeSource::Other(s) => {
+                    eprintln!(
+                        "noshot: Noctalia palette source {s:?} is not on disk; using the default colours"
+                    );
+                    return Ok(None);
+                }
+            }
+        } else {
+            expand(&self.theme)
+        };
+        let text = read(&path)?;
+        palette_colors(&text, &self.theme_mode)
+            .with_context(|| format!("in {}", path.display()))
+            .map(Some)
     }
 }
 
@@ -454,7 +610,7 @@ pub fn load(path: Option<&Path>) -> Result<Config> {
     };
     match std::fs::read_to_string(&path) {
         Ok(text) => {
-            let cfg: Config =
+            let mut cfg: Config =
                 toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
             cfg.record
                 .validate()
@@ -462,6 +618,14 @@ pub fn load(path: Option<&Path>) -> Result<Config> {
             cfg.style
                 .validate()
                 .with_context(|| format!("reading {}", path.display()))?;
+            let explicit: Vec<String> = toml::from_str::<toml::Table>(&text)
+                .ok()
+                .and_then(|t| match t.get("style") {
+                    Some(toml::Value::Table(s)) => Some(s.keys().cloned().collect()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            cfg.style.resolve_theme(&explicit);
             Ok(cfg)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => Ok(Config::default()),
@@ -480,6 +644,73 @@ pub fn expand(path: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PAL: &str = r##"{"version":2,"dark":{"primary":"#9B8BC1","secondary":"#7866A3","error":"#B87A87","surface":"#15131B","on_surface":"#BFB3DB","on_surface_variant":"#CCCCCC","outline_variant":"#463D5C","extra":1},"light":{"primary":"#112233"}}"##;
+
+    #[test]
+    fn theme_mapping_and_alpha() {
+        let t = palette_colors(PAL, "dark").unwrap();
+        assert_eq!(t.accent, Some(Color(0x9B, 0x8B, 0xC1, 255)));
+        assert_eq!(t.panel, Some(Color(0x15, 0x13, 0x1B, 255)));
+        assert_eq!(t.panel_border, Some(Color(0x46, 0x3D, 0x5C, 0x80)));
+        assert_eq!(t.text, Some(Color(0xBF, 0xB3, 0xDB, 255)));
+        assert_eq!(t.text_dim, Some(Color(0xCC, 0xCC, 0xCC, 0x96)));
+        assert_eq!(t.hover, Some(Color(0xBF, 0xB3, 0xDB, 0x1e)));
+        assert_eq!(t.selection_border, Some(Color(0x78, 0x66, 0xA3, 255)));
+        assert_eq!(t.record, Some(Color(0xB8, 0x7A, 0x87, 255)));
+    }
+
+    #[test]
+    fn theme_light_missing_keys_and_bad_json() {
+        let t = palette_colors(PAL, "light").unwrap();
+        assert_eq!(t.accent, Some(Color(0x11, 0x22, 0x33, 255)));
+        assert_eq!(t.panel, None);
+        let mut s = Style::default();
+        s.apply_theme(&t, &[]);
+        assert_eq!(s.panel, Style::default().panel);
+        assert!(palette_colors("{nope", "dark").is_err());
+        assert!(palette_colors(r#"{"dark":{}}"#, "light").is_err());
+    }
+
+    #[test]
+    fn theme_explicit_beats_theme() {
+        let t = palette_colors(PAL, "dark").unwrap();
+        let mut s = Style {
+            accent: Color(1, 2, 3, 255),
+            ..Style::default()
+        };
+        s.apply_theme(&t, &["accent".to_string()]);
+        assert_eq!(s.accent, Color(1, 2, 3, 255));
+        assert_eq!(s.panel, Color(0x15, 0x13, 0x1B, 255));
+    }
+
+    #[test]
+    fn noctalia_settings_and_names() {
+        let c = "[theme]\nsource = \"community\"\ncommunity_palette = \"Catppuccin Frappe Mauve\"\n";
+        assert_eq!(
+            noctalia_source(c).unwrap(),
+            ThemeSource::Community("Catppuccin Frappe Mauve".into())
+        );
+        assert_eq!(
+            palette_file_name("Catppuccin Frappe Mauve"),
+            "Catppuccin%20Frappe%20Mauve.json"
+        );
+        assert_eq!(palette_file_name("a%b_c.d-é"), "a%25b_c.d-%C3%A9.json");
+        assert_eq!(
+            noctalia_source("[theme]\nsource = \"builtin\"\n").unwrap(),
+            ThemeSource::Other("builtin".into())
+        );
+        assert!(noctalia_source("[theme\n").is_err());
+    }
+
+    #[test]
+    fn theme_mode_validated() {
+        let s = Style {
+            theme_mode: "grey".into(),
+            ..Style::default()
+        };
+        assert!(s.validate().is_err());
+    }
 
     #[test]
     fn example_matches_defaults() {

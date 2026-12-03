@@ -81,6 +81,8 @@ menu = true               # a plain `record` first opens a small options menu (a
 duration = 0              # stop by itself after this many seconds, 0 = never (--duration)
 
 [style]
+theme = ""                    # "noctalia" = follow Noctalia's active palette, or a palette .json path; explicit colour keys below override it
+theme_mode = "dark"           # "dark" or "light": which half of the palette to use
 # Colours are "#rrggbb" or "#rrggbbaa".
 accent = "#0a84ff"            # active tool, the Copy button, pressed states
 panel = "#1c1c20eb"           # label, toolbar, action bar, tooltips
