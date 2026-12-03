@@ -208,6 +208,11 @@ records and forwards its screenshot modes here.
   writes `/tmp/claude-1000/hub-{default,tooltip,list,focus,record-hover,close-hover}-{1,2}x.png`
   (`NOSHOT_MENU_PREVIEW_DIR` changes the folder). `cargo test strip_preview -- --ignored` does
   the same for the live strip: `strip-{default,hover,hover-resume,list,focus,off,direct}-{1,2}x.png`. `NOSHOT_PREVIEW_STYLE=file.toml` previews another `[style]`.
+- `NOSHOT_MENU_DUMP=/path/file.png` (Hub or strip, real run): `App::draw` writes the
+  buffer it just painted as an RGBA PNG with the alpha kept (premultiplied B,G,R
+  turned into straight RGBA) and prints the buffer size, scale, panel rect and
+  the B,G,R,A bytes (premultiplied) at the panel's centre and 8 px inside each edge to stderr.
+  Every frame overwrites the file; the dump has no screen content.
 - Killing test helpers: `pgrep -f`/`pkill -f` also match the shell command
   that contains the pattern and kill it. Use a pattern that can't match
   itself, e.g. `pgrep -f '[_]_notify-saved'`.

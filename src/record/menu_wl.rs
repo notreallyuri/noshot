@@ -100,6 +100,14 @@ impl Panel {
         }
     }
 
+    /// The panel's rectangle in logical px.
+    fn panel_rect(&self) -> RectF {
+        match self {
+            Panel::Hub(m) => m.layout().panel,
+            Panel::Strip(s) => s.layout().panel,
+        }
+    }
+
     fn done(&self) -> bool {
         match self {
             Panel::Hub(m) => m.outcome.is_some(),
@@ -386,6 +394,9 @@ impl App {
         data.fill(0);
         let mut canvas = Canvas { data, width: w, height: h, translucent: true };
         self.panel.paint(&mut canvas, self.font.as_ref(), &self.style, self.scale as f32);
+        if let Some(path) = std::env::var_os("NOSHOT_MENU_DUMP") {
+            dump(std::path::Path::new(&path), &canvas, self.scale, &self.panel.panel_rect());
+        }
 
         let wl = surface.layer.wl_surface();
         wl.damage_buffer(0, 0, w as i32, h as i32);
@@ -421,6 +432,40 @@ impl App {
                 Key::Char(c)
             }
         })
+    }
+}
+
+/// Debug aid (`NOSHOT_MENU_DUMP=file.png`): write the buffer exactly as painted
+/// (premultiplied B,G,R,A turned into straight RGBA, alpha kept) and print its
+/// size, scale, the panel's rectangle and the pixels at its centre and 8 px
+/// inside each edge. Never fails the drawing.
+fn dump(path: &std::path::Path, canvas: &Canvas, scale: f64, panel: &RectF) {
+    let (w, h) = (canvas.width, canvas.height);
+    let (x0, y0) = ((panel.x * scale).round() as i64, (panel.y * scale).round() as i64);
+    let (x1, y1) = (((panel.x + panel.w) * scale).round() as i64, ((panel.y + panel.h) * scale).round() as i64);
+    eprintln!("noshot: menu dump: buffer {w}x{h}, scale {scale}, panel x {x0}..{x1} y {y0}..{y1} (buffer px), pixels are B,G,R,A premultiplied");
+    let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
+    let points = [("centre", cx, cy), ("left", x0 + 8, cy), ("right", x1 - 9, cy), ("top", cx, y0 + 8), ("bottom", cx, y1 - 9)];
+    for (name, x, y) in points {
+        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+            eprintln!("  {name:6} ({x},{y}): {:?}", &canvas.data[(y as usize * w + x as usize) * 4..][..4]);
+        }
+    }
+    let mut rgba = Vec::with_capacity(canvas.data.len());
+    for px in canvas.data.as_chunks::<4>().0 {
+        // un-premultiply so the PNG shows the colour the panel really has
+        let a = px[3] as u32;
+        let un = |c: u8| ((c as u32 * 255 + a / 2).checked_div(a).unwrap_or(0)).min(255) as u8;
+        rgba.extend_from_slice(&[un(px[2]), un(px[1]), un(px[0]), px[3]]);
+    }
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let written = enc.write_header().and_then(|mut wr| wr.write_image_data(&rgba)).map(|()| out);
+    match written.map_err(|e| e.to_string()).and_then(|o| std::fs::write(path, o).map_err(|e| e.to_string())) {
+        Ok(()) => eprintln!("noshot: menu dump written to {}", path.display()),
+        Err(e) => eprintln!("noshot: menu dump failed: {e}"),
     }
 }
 
@@ -769,6 +814,65 @@ impl ProvidesRegistryState for App {
 
 delegate_registry!(App);
 smithay_client_toolkit::delegate_dispatch2!(App);
+
+#[cfg(test)]
+mod opacity {
+    use super::*;
+
+    fn setup(radius: f32) -> (Style, Option<Font>, f64) {
+        let style = Style { menu_opacity: 1.0, radius, ..Style::default() }.for_menus();
+        let font = Font::load(&style.font, style.font_size);
+        let base_px = font.as_ref().map_or(style.font_size, |f| f.size) as f64;
+        (style, font, base_px)
+    }
+
+    /// Every pixel inside the Hub panel is alpha 255 with `menu_opacity = 1`,
+    /// painted exactly as `draw` does (cleared translucent canvas).
+    #[test]
+    fn hub_panel_is_opaque() {
+        for radius in [0.0, 6.0, 12.0] {
+            for scale in [1usize, 2] {
+                let (style, font, base_px) = setup(radius);
+                let measure = |s: &str, px: f64| font.as_ref().map_or(s.len() as f64 * 7.0, |f| f.measure(s, px as f32) as f64);
+                let menu = Menu::new(Choices::from_config(&Record::default()), base_px, &measure);
+                assert_opaque(Panel::Hub(Box::new(menu)), &style, font.as_ref(), scale);
+            }
+        }
+    }
+
+    #[test]
+    fn strip_panel_is_opaque() {
+        for radius in [0.0, 6.0, 12.0] {
+            for scale in [1usize, 2] {
+                let (style, font, base_px) = setup(radius);
+                let measure = |s: &str, px: f64| font.as_ref().map_or(s.len() as f64 * 7.0, |f| f.measure(s, px as f32) as f64);
+                let input = strip::Input { recorded: 133.0, stop_after: Some(240.0), mic: true, desktop: false, live: true };
+                assert_opaque(Panel::Strip(Box::new(Strip::new(input, base_px, &measure))), &style, font.as_ref(), scale);
+            }
+        }
+    }
+
+    fn assert_opaque(panel: Panel, style: &Style, font: Option<&Font>, scale: usize) {
+        let (lw, lh) = panel.size();
+        let (w, h) = (lw.ceil() as usize * scale, lh.ceil() as usize * scale);
+        let mut data = vec![0u8; w * h * 4];
+        let mut canvas = Canvas { data: &mut data, width: w, height: h, translucent: true };
+        panel.paint(&mut canvas, font, style, scale as f32);
+        let r = panel.panel_rect();
+        let k = scale as f64;
+        // the rectangle minus its corner rounding (the radius, plus a pixel)
+        let inset = (style.radius as f64 * k + 1.0).ceil();
+        let (x0, y0) = ((r.x * k + inset).ceil() as usize, (r.y * k + inset).ceil() as usize);
+        let (x1, y1) = (((r.x + r.w) * k - inset).floor() as usize, ((r.y + r.h) * k - inset).floor() as usize);
+        assert!(x1 > x0 && y1 > y0);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let a = data[(y * w + x) * 4 + 3];
+                assert_eq!(a, 255, "alpha {a} at {x},{y} (radius {}, scale {scale})", style.radius);
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod preview {
