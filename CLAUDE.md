@@ -70,6 +70,17 @@ records and forwards its screenshot modes here.
     Record commands take `noshot-record.lock`, never the screenshot lock.
     `[record]` config; record-only flags are rejected with screenshot modes
     and vice versa (`main::misplaced_flags`).
+  - `record/` — screen recording through gpu-screen-recorder (`docs/recording.md`).
+    `mod.rs` commands/state file/auto-stop, `gsr.rs` the engine. A plain `noshot record`
+    (no target or option flag, `[record] menu = true`) first opens the options menu:
+    `menu.rs` is its pure logic (values, layout, hit-testing, keys; unit-tested; change
+    interactions there first), `menu_wl.rs` its layer-shell surface (own small SCTK `App`,
+    separate from `wayland.rs` because it needs no screencopy; painted with `paint.rs`
+    and `[style]` on a `Canvas { translucent: true }`, premultiplied ARGB). Keys: Enter
+    record, Esc cancel, A/M/C toggle audio/mic/cursor, D/F/Q step duration/fps/quality.
+    Choices go onto a copy of `[record]`; cancel exits 1 quietly. The menu is closed and
+    the connection dropped before gsr starts. `--duration` / `[record] duration` auto-stop
+    through the `__record-timer` helper.
   - `output.rs` — save, save-as dialog, clipboard, notifications.
   - `hyprland.rs` — IPC socket queries. `windows()` lists the snap targets,
     topmost first. Hyprland's `visible` flag is true even on hidden
@@ -87,6 +98,10 @@ records and forwards its screenshot modes here.
   - `__serve-clipboard` — Wayland clipboards are served by the process that
     set them, so (like wl-copy) a helper owns it. The parent only reports
     "copied" after the helper prints `ok`, i.e. after it really owns it.
+  - `__record-timer pid start secs saved info binary` — sleeps until `start + secs`,
+    then runs the normal stop path only if the state file still names that pid and start
+    (`record::same_recording`). The state file format is untouched; it is not told
+    anything else.
   - `__notify-saved` — shows the "saved" notification and handles
     Open / Show in folder / Delete; self-exits after 10 min.
 - **Single instance:** a kernel file lock (`File::try_lock`) on
@@ -133,6 +148,12 @@ records and forwards its screenshot modes here.
   Add `NOSHOT_PREVIEW_HOVER=x,y` to render the window-snap hover instead
   (uses the live Hyprland window list; the capture is placed at 0,0).
   Captures contain whatever is on the user's screen: delete them afterwards.
+  The record menu has its own preview (no screen content; never open it for real):
+  ```
+  NOSHOT_MENU_PREVIEW_OUT=/tmp/claude-1000/menu.png cargo test menu_preview -- --ignored
+  ```
+  writes `menu-1x.png`, `menu-2x.png` and `menu-hover-1x/2x.png` (options changed,
+  pointer over a segment). `NOSHOT_PREVIEW_STYLE=file.toml` previews another `[style]`.
 - Killing test helpers: `pgrep -f`/`pkill -f` also match the shell command
   that contains the pattern and kill it. Use a pattern that can't match
   itself, e.g. `pgrep -f '[_]_notify-saved'`.

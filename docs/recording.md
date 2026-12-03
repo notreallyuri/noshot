@@ -31,6 +31,15 @@ everything the Lua script does today, so the Lua script can be dropped.
   Direct, dialog-free paths stay: `--focused`, `--output DP-1`, and
   `[record] target = "focused"` to make that the default. Regions are picked
   in noshot's own overlay.
+- **`record` opens a small options menu first.** Plain `noshot record` (no
+  target or option flag) shows audio, mic, cursor, auto-stop duration, fps
+  and quality in a floating panel styled from `[style]`; **Record** continues
+  to the portal picker as above, **Cancel** exits quietly. Any option flag
+  (or `[record] menu = false`) skips it, so keybinds stay one keypress. The
+  menu starts from `[record]` every time and its choices apply to that
+  recording only; it has no target choice, the picker does that. Auto-stop is
+  `[record] duration` / `--duration SECS`, done by a detached `__record-timer`
+  helper that only stops the recording it was started for.
 - **`replay` stays direct by default** (the focused monitor): the buffer is
   armed and forgotten, often at login, so a dialog every time defeats it.
   `[record] replay_target` can name a monitor, or be `"pick"` (best with
@@ -141,6 +150,10 @@ everything the Lua script does today, so the Lua script can be dropped.
     makes restoring an option. Cancelling the picker is a cancel, not an
     error (check how gsr reports it). Check that the portal is installed and
     give a clear error if not.
+- **Options menu:** logic in `src/record/menu.rs`, surface in
+  `src/record/menu_wl.rs`. It runs inside `start`, after the target is
+  checked and before gsr is spawned; the surface and the Wayland connection
+  are closed first. The record lock is held while it is open, like the picker.
 - **Missing gsr:** a clear error notification ("Recording needs
   gpu-screen-recorder"), nothing else breaks.
 - **Config:** a `[record]` section in `noshot.toml`: `dir`
