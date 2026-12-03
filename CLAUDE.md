@@ -147,8 +147,7 @@ does recording / replay (`record`, `replay`, ...) and forwards `region`,
 binary. Still on the Lua script: recording, replay.
 
 Next, in order:
-1. Recording, built into noshot. Decided: no gpu-screen-recorder(-ui) or
-   other external recorder — the app should be complete by itself. Pick the
-   capture/encode approach before porting anything from the Lua script.
+1. Recording, built into noshot: planned in `docs/recording.md` (decisions,
+   architecture, phases 0–5, testing rules). Start with phase 0, the spike.
 
 Known gaps: rotated monitors only warn.
