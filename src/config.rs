@@ -22,6 +22,7 @@ pub struct Config {
     pub capture: Capture,
     pub search: Search,
     pub ocr: Ocr,
+    pub record: Record,
     pub style: Style,
 }
 
@@ -167,6 +168,110 @@ pub struct Ocr {
     pub models_dir: String,
 }
 
+/// Screen recording (`record`, driven by gpu-screen-recorder).
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Record {
+    pub dir: String,
+    pub name_format: String,
+    pub fps: u32,
+    /// One of `CODECS`.
+    pub codec: String,
+    /// One of `QUALITIES`.
+    pub quality: String,
+    /// One of `AUDIO_CODECS`.
+    pub audio_codec: String,
+    pub cursor: bool,
+    /// Record the desktop's sound by default.
+    pub audio: bool,
+    /// Record the microphone by default.
+    pub mic: bool,
+    pub audio_device: String,
+    pub mic_device: String,
+    /// Replay buffer length (not used yet).
+    pub replay_seconds: u32,
+    pub replay_storage: ReplayStorage,
+    /// What a plain `record` captures.
+    pub target: RecordTarget,
+    /// What `replay` captures: "focused", "pick" or a monitor name (not used yet).
+    pub replay_target: String,
+    /// Remember the picker's choice and skip the dialog next time.
+    pub portal_restore: bool,
+    /// The recorder program.
+    pub binary: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplayStorage {
+    Ram,
+    Disk,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordTarget {
+    /// The desktop portal's picker: a screen or a window.
+    Pick,
+    /// The focused monitor, no dialog.
+    Focused,
+}
+
+pub const CODECS: &[&str] = &["h264", "hevc", "av1", "vp9", "hevc_10bit", "av1_10bit", "hevc_hdr", "av1_hdr"];
+pub const QUALITIES: &[&str] = &["medium", "high", "very_high", "ultra"];
+pub const AUDIO_CODECS: &[&str] = &["aac", "opus"];
+
+impl Default for Record {
+    fn default() -> Self {
+        Self {
+            dir: "~/Videos/Recordings".into(),
+            name_format: "%Y-%m-%d_%H-%M-%S".into(),
+            fps: 60,
+            codec: "h264".into(),
+            quality: "very_high".into(),
+            audio_codec: "aac".into(),
+            cursor: true,
+            audio: false,
+            mic: false,
+            audio_device: "default_output".into(),
+            mic_device: "default_input".into(),
+            replay_seconds: 30,
+            replay_storage: ReplayStorage::Ram,
+            target: RecordTarget::Pick,
+            replay_target: "focused".into(),
+            portal_restore: false,
+            binary: "gpu-screen-recorder".into(),
+        }
+    }
+}
+
+/// `value` must be one of `allowed`.
+pub fn one_of(what: &str, value: &str, allowed: &[&str]) -> Result<()> {
+    anyhow::ensure!(allowed.contains(&value), "{what} must be one of {}, not {value:?}", allowed.join(", "));
+    Ok(())
+}
+
+pub fn check_fps(fps: u32) -> Result<()> {
+    anyhow::ensure!((1..=240).contains(&fps), "fps must be between 1 and 240, not {fps}");
+    Ok(())
+}
+
+impl Record {
+    pub fn validate(&self) -> Result<()> {
+        one_of("record.codec", &self.codec, CODECS)?;
+        one_of("record.quality", &self.quality, QUALITIES)?;
+        one_of("record.audio_codec", &self.audio_codec, AUDIO_CODECS)?;
+        check_fps(self.fps).context("record.fps")?;
+        anyhow::ensure!(
+            (2..=86400).contains(&self.replay_seconds),
+            "record.replay_seconds must be between 2 and 86400, not {}",
+            self.replay_seconds
+        );
+        anyhow::ensure!(!self.binary.is_empty(), "record.binary must not be empty");
+        Ok(())
+    }
+}
+
 /// How the overlay looks. Colours are `"#rrggbb"` or `"#rrggbbaa"`.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -268,6 +373,7 @@ pub fn load(path: Option<&Path>) -> Result<Config> {
     match std::fs::read_to_string(&path) {
         Ok(text) => {
             let cfg: Config = toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+            cfg.record.validate().with_context(|| format!("reading {}", path.display()))?;
             cfg.style.validate().with_context(|| format!("reading {}", path.display()))?;
             Ok(cfg)
         }
@@ -312,6 +418,21 @@ mod tests {
         assert_eq!(c.save.mode, SaveMode::Ask);
         assert_eq!(c.save.dir, "~/Pictures/Screenshots");
         assert_eq!(c.actions.default, vec![Act::Copy, Act::Save]);
+    }
+
+    #[test]
+    fn record_partial_table() {
+        let c: Config = toml::from_str("[record]\nfps = 30\ntarget = \"focused\"\naudio = true\n").unwrap();
+        assert_eq!(c.record.fps, 30);
+        assert_eq!(c.record.target, RecordTarget::Focused);
+        assert!(c.record.audio);
+        assert_eq!(c.record.codec, "h264");
+        assert_eq!(c.record.dir, "~/Videos/Recordings");
+        assert!(c.record.validate().is_ok());
+        assert!(Record { codec: "gif".into(), ..Record::default() }.validate().is_err());
+        assert!(Record { fps: 0, ..Record::default() }.validate().is_err());
+        assert!(toml::from_str::<Config>("[record]\ntarget = \"window\"\n").is_err());
+        assert!(toml::from_str::<Config>("[record]\nfpss = 1\n").is_err());
     }
 
     #[test]

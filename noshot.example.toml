@@ -54,6 +54,28 @@ fields = { reqtype = "fileupload" }
 # English, Portuguese, ...). Its two models (~12 MB) are downloaded once.
 models_dir = ""   # "" means $XDG_CACHE_HOME/noshot (~/.cache/noshot)
 
+[record]
+# `noshot record` (toggle), `record-stop`, `status`. Needs gpu-screen-recorder.
+dir = "~/Videos/Recordings"
+name_format = "%Y-%m-%d_%H-%M-%S"   # strftime, ".mp4" is added
+fps = 60
+codec = "h264"            # h264, hevc, av1, vp9, hevc_10bit, av1_10bit, hevc_hdr, av1_hdr
+quality = "very_high"     # medium, high, very_high or ultra
+audio_codec = "aac"       # aac or opus
+cursor = true             # --no-cursor leaves it out for one run
+audio = false             # also record the desktop's sound (--audio)
+mic = false               # also record the microphone (--mic); with audio, one mixed track
+audio_device = "default_output"
+mic_device = "default_input"
+# "pick": the desktop portal's picker chooses a screen or a window each time
+# "focused": the focused monitor, no dialog
+target = "pick"
+portal_restore = false    # true: the picker remembers its last choice and is skipped
+replay_seconds = 30       # instant replay (not built yet): how much is kept
+replay_storage = "ram"    # ram or disk
+replay_target = "focused" # "focused", "pick" or a monitor name
+binary = "gpu-screen-recorder"
+
 [style]
 # Colours are "#rrggbb" or "#rrggbbaa".
 accent = "#0a84ff"            # active tool, the Copy button, pressed states
