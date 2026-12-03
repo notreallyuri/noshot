@@ -118,6 +118,7 @@ them. This binary is now the only `noshot` on `$PATH`.
     unroutable name (`app:`) -> gsr gets the devices directly, `audio.live=false`, strip toggles
     dead, one notice. Parsing and command lines are pure and unit-tested; real pactl only in
     the ignored `routing_real` test.
+    **Replay overrides:** optional `[record] replay_{fps,quality,codec,audio_codec,cursor,audio,mic,audio_device,mic_device}` (`Option`, unset = inherit) resolved by `Record::for_replay`; flags beat them.
     **Replay clips** (`replay.rs`): `[record] replay_buffer_dir` (disk storage only) is gsr's
     `-o`, since gsr keeps its `gsr-replay-<time>.gsr` buffer folder in the `-o` dir; the state
     file's `file` stays `dir`. `replay-save` moves the clip gsr reports into `dir` as

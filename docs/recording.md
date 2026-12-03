@@ -313,6 +313,10 @@ everything the Lua script does today, so the Lua script can be dropped.
   `mic` defaults (false), `audio_device` (`default_output`), `mic_device`
   (`default_input`), `replay_seconds` (30), `replay_storage` (`ram`), `replay_buffer_dir` (empty = `dir`), and
   `target` (`pick`), `replay_target` (`focused`), `portal_restore` (false),
+  replay-only overrides `replay_fps`, `replay_quality`, `replay_codec`, `replay_audio_codec`,
+  `replay_cursor`, `replay_audio`, `replay_mic`, `replay_audio_device`, `replay_mic_device`
+  (all unset = inherit the normal key; validated like it; precedence: flag > `replay_*` >
+  normal key; `Record::for_replay`),
   `binary` (`gpu-screen-recorder`). Keep `noshot.example.toml ==
   Config::default()`. Validate names against gsr's lists where cheap.
 

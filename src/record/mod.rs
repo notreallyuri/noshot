@@ -728,7 +728,8 @@ fn start_replay(
     notices: &Notices,
     focused: impl FnOnce() -> Result<String>,
 ) -> Result<bool> {
-    let rec = &cfg.record;
+    // replay-only overrides on top of the normal settings; flags apply in build_spec
+    let rec = &cfg.record.for_replay();
     let seconds = replay_seconds(args, rec)?;
     let target = replay_target(args, rec, focused)?;
     engine.check_target(&target)?;
@@ -1321,6 +1322,32 @@ mod tests {
         assert_eq!(j["text"], "PAUSED 00:03");
         // minutes keep counting past an hour, like the Lua script
         assert_eq!(state().elapsed(1000 + 3600 + 5), "60:05");
+    }
+
+    #[test]
+    fn replay_spec_flags_beat_overrides_beat_normal() {
+        let rec = Record {
+            fps: 60,
+            replay_fps: Some(20),
+            replay_quality: Some("medium".into()),
+            replay_audio: Some(true),
+            replay_cursor: Some(false),
+            ..Record::default()
+        };
+        let t = Target::Monitor("DP-1".into());
+        let s = build_spec(&Args::default(), &rec.for_replay(), t.clone(), "/b".into()).unwrap();
+        assert_eq!((s.fps, s.quality.as_str(), s.cursor), (20, "medium", false));
+        assert_eq!(s.audio, vec!["default_output"]);
+        let args = Args {
+            fps: Some(10),
+            quality: Some("ultra".into()),
+            ..Args::default()
+        };
+        let s = build_spec(&args, &rec.for_replay(), t.clone(), "/b".into()).unwrap();
+        assert_eq!((s.fps, s.quality.as_str()), (10, "ultra"));
+        // a normal recording ignores the overrides
+        let s = build_spec(&Args::default(), &rec, t, "/b".into()).unwrap();
+        assert_eq!((s.fps, s.quality.as_str(), s.cursor), (60, "very_high", true));
     }
 
     #[test]

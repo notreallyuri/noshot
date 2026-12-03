@@ -76,6 +76,16 @@ replay_seconds = 30       # instant replay (`replay`): seconds kept (--seconds)
 replay_storage = "ram"    # ram or disk
 replay_buffer_dir = ""    # disk storage: where the buffer lives (empty = `dir`); saved clips move to `dir`
 replay_target = "focused" # "focused", "pick" or a monitor name
+# Replay-only overrides; unset = same as the setting above (flags still win):
+# replay_fps = 30
+# replay_quality = "high"       # medium, high, very_high or ultra
+# replay_codec = "h264"
+# replay_audio_codec = "aac"
+# replay_cursor = true
+# replay_audio = false
+# replay_mic = false
+# replay_audio_device = "default_output"
+# replay_mic_device = "default_input"
 binary = "gpu-screen-recorder"
 menu = true               # a plain `record` first opens a small options menu (audio, mic,
                           # cursor, duration, fps, quality); any record flag skips it

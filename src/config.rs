@@ -208,6 +208,17 @@ pub struct Record {
     pub target: RecordTarget,
     /// What `replay` captures: "focused", "pick" or a monitor name.
     pub replay_target: String,
+    /// Replay-only overrides of the keys of the same name without `replay_`;
+    /// unset means the replay buffer uses the normal value (`Record::for_replay`).
+    pub replay_fps: Option<u32>,
+    pub replay_quality: Option<String>,
+    pub replay_codec: Option<String>,
+    pub replay_audio_codec: Option<String>,
+    pub replay_cursor: Option<bool>,
+    pub replay_audio: Option<bool>,
+    pub replay_mic: Option<bool>,
+    pub replay_audio_device: Option<String>,
+    pub replay_mic_device: Option<String>,
     /// Remember the picker's choice and skip the dialog next time.
     pub portal_restore: bool,
     /// The recorder program.
@@ -276,6 +287,15 @@ impl Default for Record {
             replay_buffer_dir: String::new(),
             target: RecordTarget::Pick,
             replay_target: "focused".into(),
+            replay_fps: None,
+            replay_quality: None,
+            replay_codec: None,
+            replay_audio_codec: None,
+            replay_cursor: None,
+            replay_audio: None,
+            replay_mic: None,
+            replay_audio_device: None,
+            replay_mic_device: None,
             portal_restore: false,
             binary: "gpu-screen-recorder".into(),
             menu: true,
@@ -303,11 +323,41 @@ pub fn check_fps(fps: u32) -> Result<()> {
 }
 
 impl Record {
+    /// The settings the replay buffer records with: the normal ones, with every
+    /// set `replay_*` override on top. Command-line flags apply after this.
+    pub fn for_replay(&self) -> Record {
+        let r = self.clone();
+        Record {
+            fps: r.replay_fps.unwrap_or(r.fps),
+            quality: r.replay_quality.clone().unwrap_or(r.quality),
+            codec: r.replay_codec.clone().unwrap_or(r.codec),
+            audio_codec: r.replay_audio_codec.clone().unwrap_or(r.audio_codec),
+            cursor: r.replay_cursor.unwrap_or(r.cursor),
+            audio: r.replay_audio.unwrap_or(r.audio),
+            mic: r.replay_mic.unwrap_or(r.mic),
+            audio_device: r.replay_audio_device.clone().unwrap_or(r.audio_device),
+            mic_device: r.replay_mic_device.clone().unwrap_or(r.mic_device),
+            ..r
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         one_of("record.codec", &self.codec, CODECS)?;
         one_of("record.quality", &self.quality, QUALITIES)?;
         one_of("record.audio_codec", &self.audio_codec, AUDIO_CODECS)?;
         check_fps(self.fps).context("record.fps")?;
+        if let Some(v) = &self.replay_codec {
+            one_of("record.replay_codec", v, CODECS)?;
+        }
+        if let Some(v) = &self.replay_quality {
+            one_of("record.replay_quality", v, QUALITIES)?;
+        }
+        if let Some(v) = &self.replay_audio_codec {
+            one_of("record.replay_audio_codec", v, AUDIO_CODECS)?;
+        }
+        if let Some(v) = self.replay_fps {
+            check_fps(v).context("record.replay_fps")?;
+        }
         anyhow::ensure!(
             (2..=86400).contains(&self.replay_seconds),
             "record.replay_seconds must be between 2 and 86400, not {}",
@@ -826,6 +876,41 @@ mod tests {
         }
         assert!(with("rb").validate().is_err());
         assert!(with("./rb").validate().is_err());
+    }
+
+    #[test]
+    fn replay_overrides_inherit_or_override() {
+        let base = Record::default();
+        assert_eq!(base.for_replay(), base);
+        let c: Config = toml::from_str(
+            "[record]\nfps = 30\nreplay_fps = 15\nreplay_quality = \"medium\"\nreplay_codec = \"hevc\"\nreplay_audio_codec = \"opus\"\nreplay_cursor = false\nreplay_audio = true\nreplay_mic = true\nreplay_audio_device = \"a\"\nreplay_mic_device = \"m\"\n",
+        )
+        .unwrap();
+        assert!(c.record.validate().is_ok());
+        let r = c.record.for_replay();
+        assert_eq!((r.fps, r.quality.as_str(), r.codec.as_str()), (15, "medium", "hevc"));
+        assert_eq!(r.audio_codec, "opus");
+        assert!(!r.cursor && r.audio && r.mic);
+        assert_eq!((r.audio_device.as_str(), r.mic_device.as_str()), ("a", "m"));
+        // the normal settings are untouched, and unset keys inherit
+        assert_eq!(c.record.fps, 30);
+        let c: Config = toml::from_str("[record]\nfps = 30\nreplay_audio = true\n").unwrap();
+        let r = c.record.for_replay();
+        assert_eq!((r.fps, r.quality.as_str(), r.cursor, r.audio), (30, "very_high", true, true));
+    }
+
+    #[test]
+    fn replay_overrides_are_validated() {
+        for bad in [
+            "replay_fps = 0",
+            "replay_fps = 999",
+            "replay_quality = \"x\"",
+            "replay_codec = \"x\"",
+            "replay_audio_codec = \"x\"",
+        ] {
+            let c: Config = toml::from_str(&format!("[record]\n{bad}\n")).unwrap();
+            assert!(c.record.validate().is_err(), "{bad}");
+        }
     }
 
     #[test]
