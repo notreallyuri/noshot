@@ -78,6 +78,10 @@ struct Cli {
     #[arg(long)]
     codec: Option<String>,
 
+    /// `record`: stop by itself after this many seconds (0 = never).
+    #[arg(long, value_name = "SECS")]
+    duration: Option<u32>,
+
     /// Write the PNG to stdout and do nothing else (no save, copy or notification).
     #[arg(long)]
     stdout: bool,
@@ -188,6 +192,7 @@ fn misplaced_flags(cli: &Cli) -> Option<String> {
             ("--fps", cli.fps.is_some()),
             ("--quality", cli.quality.is_some()),
             ("--codec", cli.codec.is_some()),
+            ("--duration", cli.duration.is_some()),
         ],
     );
     let (wrong, family, kind) = if cli.mode.record_command().is_some() {
@@ -260,6 +265,10 @@ fn main() -> ExitCode {
             let path = PathBuf::from(args.next().unwrap_or_default());
             return report(output::run_notify_saved(&summary.to_string_lossy(), &path));
         }
+        Some(record::TIMER) => {
+            let rest: Vec<String> = args.filter_map(|a| a.into_string().ok()).collect();
+            return report(record::run_timer(&rest));
+        }
         _ => {}
     }
 
@@ -320,6 +329,7 @@ fn record_main(command: record::Command, cli: &Cli, cfg: &Config) -> ExitCode {
         fps: cli.fps,
         quality: cli.quality.clone(),
         codec: cli.codec.clone(),
+        duration: cli.duration,
         dir: cli.dir.clone(),
         name_format: cli.name_format.clone(),
         notify: cli.notify,
@@ -366,7 +376,7 @@ fn single_instance() -> Result<Option<File>> {
 fn annotate(image: &mut Image, area: Rect, strokes: &[draw::Stroke]) {
     let scale = image.width as f64 / area.w.max(1) as f64;
     let (width, height) = (image.width as usize, image.height as usize);
-    let mut canvas = paint::Canvas { data: &mut image.data, width, height };
+    let mut canvas = paint::Canvas { data: &mut image.data, width, height, translucent: false };
     draw::render(&mut canvas, strokes, (area.x as f64, area.y as f64), scale, area);
 }
 

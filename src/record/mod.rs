@@ -6,9 +6,13 @@
 //! to its socket, or reads the state file.
 
 mod gsr;
+mod menu;
+mod menu_wl;
 
 use std::fs::File;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command as Process, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -78,10 +82,31 @@ pub struct Args {
     pub fps: Option<u32>,
     pub quality: Option<String>,
     pub codec: Option<String>,
+    /// `--duration`: auto-stop after this many seconds (0 = never).
+    pub duration: Option<u32>,
     pub dir: Option<PathBuf>,
     pub name_format: Option<String>,
     pub notify: bool,
     pub no_notify: bool,
+}
+
+impl Args {
+    /// Whether a plain `noshot record` (no target or option flags) was asked
+    /// for, the only start that opens the options menu. `dir`, `name_format`
+    /// and the notification flags don't count: they pick no recording option.
+    pub fn is_plain(&self) -> bool {
+        self.output.is_none()
+            && !self.pick
+            && !self.focused
+            && !self.audio
+            && !self.mic
+            && !self.cursor
+            && !self.no_cursor
+            && self.fps.is_none()
+            && self.quality.is_none()
+            && self.codec.is_none()
+            && self.duration.is_none()
+    }
 }
 
 // ---------------------------------------------------------------- paths
@@ -275,7 +300,13 @@ pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
             }
             Ok(false)
         }
-        _ => start(&paths, &engine, args, rec),
+        _ => {
+            let show_menu = rec.menu && command == Command::Toggle && args.is_plain();
+            let menu = |rec: &Record| -> Result<Option<menu::Choices>> {
+                if show_menu { menu_wl::run(&cfg.style, rec) } else { Ok(Some(menu::Choices::from_config(rec))) }
+            };
+            start(&paths, &engine, args, rec, &menu, &notices)
+        }
     }
 }
 
@@ -322,9 +353,19 @@ fn build_spec(args: &Args, rec: &Record, target: Target, output: PathBuf) -> Res
     })
 }
 
-fn start(paths: &Paths, engine: &dyn Engine, args: &Args, rec: &Record) -> Result<bool> {
+/// What the options menu is asked: the config's values in, the choices (or
+/// `None` for a cancel) out.
+type MenuFn<'a> = &'a dyn Fn(&Record) -> Result<Option<menu::Choices>>;
+
+fn start(paths: &Paths, engine: &dyn Engine, args: &Args, rec: &Record, menu: MenuFn, notices: &Notices) -> Result<bool> {
     let target = pick_target(args, rec, hyprland::focused_monitor)?;
     engine.check_target(&target)?;
+    // the menu's choices go onto a copy of the config, then flags on top as
+    // usual (a menu only opens when there are no flags to override)
+    let Some(choices) = menu(rec)? else { return Ok(false) };
+    let rec = &choices.apply(rec);
+    let duration = args.duration.unwrap_or(rec.duration);
+    anyhow::ensure!(duration <= 86400, "--duration must be at most 86400 seconds, not {duration}");
     let dir = args.dir.clone().unwrap_or_else(|| config::expand(&rec.dir));
     let name_format = args.name_format.as_deref().unwrap_or(&rec.name_format);
     let file = output::unique_path(&dir, name_format, "mp4")?;
@@ -346,9 +387,77 @@ fn start(paths: &Paths, engine: &dyn Engine, args: &Args, rec: &Record) -> Resul
                 paused: false,
             };
             write_state(paths, &state)?;
+            if duration > 0 {
+                spawn_timer(&state, duration, rec, notices);
+            }
             Ok(true)
         }
     }
+}
+
+// ---------------------------------------------------------------- auto-stop
+
+/// The hidden subcommand that stops a recording after `--duration`.
+pub const TIMER: &str = "__record-timer";
+
+/// Whether `state` still names the recording the timer was started for: the
+/// same recorder and the same start. A recording stopped by hand, or stopped
+/// and begun again, is somebody else's to stop.
+fn same_recording(state: Option<&State>, pid: u32, start: u64) -> bool {
+    state.is_some_and(|s| s.pid == pid && s.start == start && s.mode == "record")
+}
+
+/// Start the timer helper, detached like the notification helper. The state
+/// file keeps its format; pid and start travel as arguments.
+fn spawn_timer(state: &State, secs: u32, rec: &Record, notices: &Notices) {
+    let spawned = std::env::current_exe().and_then(|exe| {
+        Process::new(exe)
+            .arg(TIMER)
+            .arg(state.pid.to_string())
+            .arg(state.start.to_string())
+            .arg(secs.to_string())
+            .arg(notices.saved.to_string())
+            .arg(notices.info.to_string())
+            .arg(&rec.binary)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .current_dir("/")
+            .process_group(0)
+            .spawn()
+    });
+    if let Err(e) = spawned {
+        eprintln!("noshot: the auto-stop timer failed to start: {e}");
+        if notices.info {
+            output::notify("Recording", &format!("Auto-stop after {secs}s is not active: {e}"), None);
+        }
+    }
+}
+
+/// Body of the helper: `pid start secs saved info binary`. Sleeps until
+/// `start + secs`, then stops that recording if it is still the one running.
+pub fn run_timer(args: &[String]) -> Result<()> {
+    let [pid, start, secs, saved, info, binary] = args else { bail!("{TIMER}: expected pid start secs saved info binary") };
+    let (pid, start, secs): (u32, u64, u64) = (pid.parse()?, start.parse()?, secs.parse()?);
+    let notices = Notices { saved: saved == "true", info: info == "true" };
+    let wait = (start + secs).saturating_sub(now());
+    std::thread::sleep(Duration::from_secs(wait));
+
+    let paths = Paths::runtime();
+    let engine = gsr::Gsr::new(binary, &paths.socket, &paths.log);
+    let result = (|| {
+        let _lock = lock(&paths)?;
+        match read_live(&paths) {
+            Some(state) if same_recording(Some(&state), pid, start) => stop(&paths, &engine, &state, &notices),
+            _ => Ok(()),
+        }
+    })();
+    if let Err(e) = &result
+        && notices.info
+    {
+        output::notify_error_as("Recording failed", &format!("{e:#}"));
+    }
+    result
 }
 
 fn stop(paths: &Paths, engine: &dyn Engine, state: &State, notices: &Notices) -> Result<()> {
@@ -507,6 +616,43 @@ mod tests {
 
         assert!(build_spec(&Args { codec: Some("gif".into()), ..Args::default() }, &Record::default(), t.clone(), "/x".into()).is_err());
         assert!(build_spec(&Args { fps: Some(0), ..Args::default() }, &Record::default(), t, "/x".into()).is_err());
+    }
+
+    #[test]
+    fn menu_only_for_plain_record() {
+        assert!(Args::default().is_plain());
+        // paths and notification flags pick no recording option
+        let plain = Args { dir: Some("/x".into()), name_format: Some("%Y".into()), no_notify: true, notify: true, ..Args::default() };
+        assert!(plain.is_plain());
+        let flagged = [
+            Args { output: Some("DP-1".into()), ..Args::default() },
+            Args { pick: true, ..Args::default() },
+            Args { focused: true, ..Args::default() },
+            Args { audio: true, ..Args::default() },
+            Args { mic: true, ..Args::default() },
+            Args { cursor: true, ..Args::default() },
+            Args { no_cursor: true, ..Args::default() },
+            Args { fps: Some(30), ..Args::default() },
+            Args { quality: Some("high".into()), ..Args::default() },
+            Args { codec: Some("hevc".into()), ..Args::default() },
+            Args { duration: Some(0), ..Args::default() },
+        ];
+        for a in flagged {
+            assert!(!a.is_plain());
+        }
+    }
+
+    #[test]
+    fn timer_only_stops_the_same_recording() {
+        let s = state();
+        assert!(same_recording(Some(&s), 4242, 1000));
+        // gone, or stopped by hand
+        assert!(!same_recording(None, 4242, 1000));
+        // stopped and started again: new pid, or a new start with a reused pid
+        assert!(!same_recording(Some(&State { pid: 4243, ..s.clone() }), 4242, 1000));
+        assert!(!same_recording(Some(&State { start: 1005, ..s.clone() }), 4242, 1000));
+        // a replay buffer is not a recording
+        assert!(!same_recording(Some(&State { mode: "replay".into(), ..s }), 4242, 1000));
     }
 
     #[test]

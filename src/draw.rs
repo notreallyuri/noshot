@@ -215,7 +215,7 @@ mod tests {
     #[test]
     fn render_is_clipped_and_scaled() {
         let mut data = canvas(40, 40);
-        let mut c = Canvas { data: &mut data, width: 40, height: 40 };
+        let mut c = Canvas { data: &mut data, width: 40, height: 40, translucent: false };
         // canvas at global (100,100), 2 px per logical px; the clip is the left half
         let mut s = Stroke::new(Tool::Rect, 0, (102.0, 102.0));
         s.extend((118.0, 118.0));
@@ -243,8 +243,8 @@ mod tests {
         let mut s = Stroke::new(Tool::Pixelate, 0, (25.0, 25.0));
         s.extend((45.0, 45.0));
         let clip = Rect::new(20, 20, 30, 30);
-        render(&mut Canvas { data: &mut a, width: 60, height: 60 }, [&s], (0.0, 0.0), 1.0, clip);
-        render(&mut Canvas { data: &mut b, width: 30, height: 30 }, [&s], (20.0, 20.0), 1.0, clip);
+        render(&mut Canvas { data: &mut a, width: 60, height: 60, translucent: false }, [&s], (0.0, 0.0), 1.0, clip);
+        render(&mut Canvas { data: &mut b, width: 30, height: 30, translucent: false }, [&s], (20.0, 20.0), 1.0, clip);
         for y in 25..45 {
             for x in 25..45 {
                 assert_eq!(a[(y * 60 + x) * 4], b[((y - 20) * 30 + (x - 20)) * 4], "at {x},{y}");
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn arrow_has_a_head() {
         let mut data = canvas(100, 40);
-        let mut c = Canvas { data: &mut data, width: 100, height: 40 };
+        let mut c = Canvas { data: &mut data, width: 100, height: 40, translucent: false };
         let mut s = Stroke::new(Tool::Arrow, 4, (5.0, 20.0));
         s.extend((95.0, 20.0));
         render(&mut c, [&s], (0.0, 0.0), 1.0, Rect::new(0, 0, 100, 40));

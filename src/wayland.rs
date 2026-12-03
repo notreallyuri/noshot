@@ -474,7 +474,7 @@ impl App {
         };
         let (buffer, data) = pool.create_buffer(w as i32, h as i32, stride as i32, wl_shm::Format::Argb8888)?;
         data.copy_from_slice(&overlay.dimmed);
-        let mut canvas = Canvas { data, width: w as usize, height: h as usize };
+        let mut canvas = Canvas { data, width: w as usize, height: h as usize, translucent: false };
         paint_layout(&mut canvas, shot, &layout, self.font.as_ref(), &self.style);
 
         let overlay = &mut self.overlays[i];
@@ -1117,7 +1117,7 @@ mod preview {
                 *c = ((*c as u16 * brightness(&style)) >> 8) as u8;
             }
         }
-        let mut canvas = Canvas { data: &mut data, width: info.width as usize, height: info.height as usize };
+        let mut canvas = Canvas { data: &mut data, width: info.width as usize, height: info.height as usize, translucent: false };
         paint_layout(&mut canvas, &shot, &layout, font.as_ref(), &style);
         let out = Image { width: info.width, height: info.height, data };
         std::fs::write(output, out.to_png().unwrap()).unwrap();

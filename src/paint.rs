@@ -61,6 +61,10 @@ pub struct Canvas<'a> {
     pub data: &'a mut [u8],
     pub width: usize,
     pub height: usize,
+    /// The buffer is premultiplied ARGB that may be partly transparent (a
+    /// layer surface with a shadow). Otherwise it is an opaque frame and
+    /// every touched pixel ends up fully opaque.
+    pub translucent: bool,
 }
 
 impl Canvas<'_> {
@@ -74,7 +78,8 @@ impl Canvas<'_> {
         for (dst, src) in px[..3].iter_mut().zip([c.2, c.1, c.0]) {
             *dst = (src as f32 * a + *dst as f32 * (1.0 - a)).round() as u8;
         }
-        px[3] = 255;
+        // premultiplied "over": the new alpha is a + dst_alpha * (1 - a)
+        px[3] = if self.translucent { (a * 255.0 + px[3] as f32 * (1.0 - a)).round() as u8 } else { 255 };
     }
 
     /// Pixel range covering [lo, hi), clipped to `max`.
@@ -336,9 +341,20 @@ mod tests {
     }
 
     #[test]
+    fn translucent_canvas_keeps_premultiplied_alpha() {
+        let mut data = vec![0u8; 4];
+        let mut c = Canvas { data: &mut data, width: 1, height: 1, translucent: true };
+        c.fill((0, 0, 1, 1), Color(255, 0, 0, 128));
+        assert_eq!(data, [0, 0, 128, 128]);
+        let mut c = Canvas { data: &mut data, width: 1, height: 1, translucent: true };
+        c.fill((0, 0, 1, 1), Color(255, 0, 0, 255));
+        assert_eq!(data, [0, 0, 255, 255]);
+    }
+
+    #[test]
     fn shadow_fades_out() {
         let mut data = vec![255u8; 60 * 60 * 4];
-        let mut c = Canvas { data: &mut data, width: 60, height: 60 };
+        let mut c = Canvas { data: &mut data, width: 60, height: 60, translucent: false };
         c.shadow(Box2 { x: 20.0, y: 20.0, w: 20.0, h: 20.0 }, 4.0, 10.0, 0.0, Color(0, 0, 0, 200));
         let at = |x: usize, y: usize| data[(y * 60 + x) * 4];
         assert!(at(30, 15) < at(30, 8) && at(30, 30) < 100);
@@ -348,7 +364,7 @@ mod tests {
     #[test]
     fn rounded_rect_fills_inside_and_leaves_corner() {
         let mut data = vec![0u8; 20 * 20 * 4];
-        let mut c = Canvas { data: &mut data, width: 20, height: 20 };
+        let mut c = Canvas { data: &mut data, width: 20, height: 20, translucent: false };
         c.rounded_rect(Box2 { x: 0.0, y: 0.0, w: 20.0, h: 20.0 }, 8.0, Color(255, 0, 0, 255));
         // centre is solid red (B,G,R,A order)
         assert_eq!(&data[(10 * 20 + 10) * 4..][..3], &[0, 0, 255]);
@@ -359,7 +375,7 @@ mod tests {
     #[test]
     fn polyline_covers_its_path_once() {
         let mut data = vec![0u8; 20 * 20 * 4];
-        let mut c = Canvas { data: &mut data, width: 20, height: 20 };
+        let mut c = Canvas { data: &mut data, width: 20, height: 20, translucent: false };
         // a translucent line doubling back on itself is blended only once
         c.polyline(&[(2.0, 10.0), (18.0, 10.0), (2.0, 10.0)], 4.0, Color(255, 0, 0, 128), (0, 0, 20, 20));
         let mid = data[(10 * 20 + 10) * 4 + 2];
@@ -373,7 +389,7 @@ mod tests {
         for (i, px) in data.chunks_mut(4).enumerate() {
             px[0] = if i % 8 < 2 { 0 } else { 100 };
         }
-        let mut c = Canvas { data: &mut data, width: 8, height: 4 };
+        let mut c = Canvas { data: &mut data, width: 8, height: 4, translucent: false };
         c.pixelate((0, 0, 8, 4), 4.0, (0.0, 0.0), (0, 0, 8, 4));
         assert_eq!(data[0], 50);
         assert_eq!(data[7 * 4], 100);

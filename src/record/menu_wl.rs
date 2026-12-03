@@ -1,0 +1,582 @@
+//! The record options menu on screen: a small layer-shell surface centred on
+//! the focused monitor, painted with `[style]`. The logic is in `menu.rs`.
+//!
+//! This is its own module, with its own small `App`, rather than a mode of
+//! `wayland.rs`: that file is built around screencopy and full-monitor
+//! overlays, none of which the menu needs, and SCTK wants one handler type
+//! per set of protocols. The surface and the connection are gone, and the
+//! compositor has been told so, before `run` returns: the next program on
+//! screen (the portal's picker) must not meet a dying surface.
+
+use anyhow::{Context, Result, anyhow};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    delegate_registry,
+    dispatch2::Dispatch2,
+    output::{OutputHandler, OutputInfo, OutputState},
+    reexports::{
+        calloop::EventLoop,
+        calloop_wayland_source::WaylandSource,
+        client::{
+            Connection, Proxy, QueueHandle,
+            globals::registry_queue_init,
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+        },
+        protocols::wp::{
+            cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+            viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+        },
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        pointer::{PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager},
+    },
+    shell::{
+        WaylandSurface,
+        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+    },
+    shm::{Shm, ShmHandler, slot::SlotPool},
+};
+
+use super::menu::{self, Choices, Key, Menu, Outcome, Target};
+use crate::config::{Record, Style};
+use crate::hyprland;
+use crate::paint::{Box2, Canvas, Color, Font};
+use crate::ui::{Cursor, RectF};
+
+const BTN_LEFT: u32 = 0x110;
+
+/// Show the menu on the focused monitor and wait for the answer: the
+/// choices, or `None` when the user cancelled.
+pub fn run(style: &Style, rec: &Record) -> Result<Option<Choices>> {
+    let conn = Connection::connect_to_env().context("connecting to the Wayland display")?;
+    let (globals, mut queue) = registry_queue_init::<App>(&conn).context("reading Wayland globals")?;
+    let qh = queue.handle();
+    let mut event_loop = EventLoop::<App>::try_new().context("creating the event loop")?;
+
+    let font = Font::load(&style.font, style.font_size);
+    let measure = |s: &str| match &font {
+        Some(f) => f.measure(s, f.size) as f64,
+        None => s.chars().count() as f64 * style.font_size as f64 * 0.55,
+    };
+    let menu = Menu::new(Choices::from_config(rec), &measure);
+
+    let mut app = App {
+        qh: qh.clone(),
+        registry: RegistryState::new(&globals),
+        output_state: OutputState::new(&globals, &qh),
+        seat_state: SeatState::new(&globals, &qh),
+        shm: Shm::bind(&globals, &qh).context("wl_shm is not available")?,
+        compositor: CompositorState::bind(&globals, &qh).context("wl_compositor is not available")?,
+        cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
+        pool: None,
+        surface: None,
+        pointer: None,
+        pointer_shape: None,
+        keyboard: None,
+        enter_serial: None,
+        cursor: None,
+        font,
+        style: style.clone(),
+        menu,
+        scale: 1.0,
+        configured: false,
+        dirty: true,
+        frame_pending: false,
+    };
+    let layer_shell = LayerShell::bind(&globals, &qh).map_err(|_| anyhow!("the compositor has no layer-shell"))?;
+    let viewporter = globals.bind::<WpViewporter, App, Global>(&qh, 1..=1, Global).ok();
+
+    // outputs (with their xdg-output geometry) and the seat arrive over a couple of rounds
+    queue.roundtrip(&mut app)?;
+    queue.roundtrip(&mut app)?;
+
+    let output = focused_output(&app);
+    app.scale = match (&output, &viewporter) {
+        (Some((_, info)), Some(_)) => output_scale(info),
+        (Some((_, info)), None) => output_scale(info).round().max(1.0),
+        _ => 1.0,
+    };
+    let (w, h) = app.menu.layout().size;
+    let (w, h) = (w.ceil() as u32, h.ceil() as u32);
+
+    let surface = app.compositor.create_surface(&qh);
+    let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("noshot-menu"), output.as_ref().map(|(o, _)| o));
+    // no anchors: the compositor centres it on the output
+    layer.set_anchor(Anchor::empty());
+    layer.set_exclusive_zone(-1);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    layer.set_size(w, h);
+    layer.commit();
+    let viewport = viewporter.as_ref().map(|v| v.get_viewport(layer.wl_surface(), &qh, Global));
+    app.surface = Some(Surface { layer, viewport, size: (w, h) });
+
+    WaylandSource::new(conn.clone(), queue)
+        .insert(event_loop.handle())
+        .map_err(|e| anyhow!("adding the Wayland connection to the event loop: {e}"))?;
+
+    while app.menu.outcome.is_none() {
+        event_loop.dispatch(None, &mut app)?;
+    }
+
+    // take it all down, and make sure the compositor has seen that, before
+    // anything else (the portal's picker) puts something on screen
+    if let Some(s) = app.surface.take() {
+        if let Some(v) = s.viewport {
+            v.destroy();
+        }
+        drop(s.layer);
+    }
+    if let Some(shape) = app.pointer_shape.take() {
+        shape.destroy();
+    }
+    if let Some(p) = app.pointer.take() {
+        p.release();
+    }
+    if let Some(k) = app.keyboard.take() {
+        k.release();
+    }
+    conn.roundtrip()?;
+    let outcome = app.menu.outcome.take();
+    drop(event_loop);
+    drop(app);
+    // the last handle to the connection: the socket closes here
+    drop(conn);
+
+    match outcome {
+        Some(Outcome::Record(c)) => Ok(Some(c)),
+        _ => Ok(None),
+    }
+}
+
+struct Surface {
+    layer: LayerSurface,
+    viewport: Option<WpViewport>,
+    /// logical px
+    size: (u32, u32),
+}
+
+struct App {
+    qh: QueueHandle<App>,
+    registry: RegistryState,
+    output_state: OutputState,
+    seat_state: SeatState,
+    shm: Shm,
+    compositor: CompositorState,
+    cursor_shape: Option<CursorShapeManager>,
+    pool: Option<SlotPool>,
+    surface: Option<Surface>,
+    pointer: Option<wl_pointer::WlPointer>,
+    pointer_shape: Option<WpCursorShapeDeviceV1>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    enter_serial: Option<u32>,
+    cursor: Option<Cursor>,
+    font: Option<Font>,
+    style: Style,
+    menu: Menu,
+    /// physical px per logical px
+    scale: f64,
+    configured: bool,
+    dirty: bool,
+    frame_pending: bool,
+}
+
+/// The output Hyprland says has focus (or, failing that, none: the
+/// compositor then picks one).
+fn focused_output(app: &App) -> Option<(wl_output::WlOutput, OutputInfo)> {
+    let name = hyprland::focused_monitor().ok()?;
+    app.output_state
+        .outputs()
+        .filter_map(|o| app.output_state.info(&o).map(|i| (o, i)))
+        .find(|(_, i)| i.name.as_deref() == Some(name.as_str()))
+}
+
+/// Physical pixels per logical pixel, fractional scales included (the
+/// output's own `scale` is a whole number).
+fn output_scale(info: &OutputInfo) -> f64 {
+    let mode = info.modes.iter().find(|m| m.current).map(|m| m.dimensions);
+    match (mode, info.logical_size) {
+        (Some((mw, mh)), Some((lw, lh))) if lw > 0 && lh > 0 => (mw.max(mh) as f64 / lw.max(lh) as f64).max(1.0),
+        _ => info.scale_factor.max(1) as f64,
+    }
+}
+
+struct Global;
+
+impl<I: Proxy, S> Dispatch2<I, S> for Global {
+    fn event(&self, _: &mut S, _: &I, _: I::Event, _: &Connection, _: &QueueHandle<S>) {}
+}
+
+fn to_shape(c: Cursor) -> Shape {
+    match c {
+        Cursor::Pointer => Shape::Pointer,
+        _ => Shape::Default,
+    }
+}
+
+impl App {
+    /// After anything the menu did: redraw, and keep the cursor shape in step.
+    fn changed(&mut self) {
+        self.dirty = true;
+        self.maybe_draw();
+        let cursor = self.menu.cursor();
+        if self.cursor != Some(cursor)
+            && let (Some(shape), Some(serial)) = (&self.pointer_shape, self.enter_serial)
+        {
+            shape.set_shape(serial, to_shape(cursor));
+            self.cursor = Some(cursor);
+        }
+    }
+
+    fn maybe_draw(&mut self) {
+        if self.configured
+            && self.dirty
+            && !self.frame_pending
+            && self.surface.is_some()
+            && let Err(e) = self.draw()
+        {
+            eprintln!("noshot: drawing the menu failed: {e:#}");
+            self.menu.cancel();
+        }
+    }
+
+    fn draw(&mut self) -> Result<()> {
+        let Some(surface) = &self.surface else { return Ok(()) };
+        let (lw, lh) = surface.size;
+        let (w, h) = ((lw as f64 * self.scale).round() as usize, (lh as f64 * self.scale).round() as usize);
+        let stride = w * 4;
+        let pool = match &mut self.pool {
+            Some(p) => p,
+            None => self.pool.insert(SlotPool::new(stride * h, &self.shm)?),
+        };
+        let (buffer, data) = pool.create_buffer(w as i32, h as i32, stride as i32, wl_shm::Format::Argb8888)?;
+        data.fill(0);
+        let mut canvas = Canvas { data, width: w, height: h, translucent: true };
+        paint(&mut canvas, &self.menu, self.font.as_ref(), &self.style, self.scale as f32);
+
+        let wl = surface.layer.wl_surface();
+        wl.damage_buffer(0, 0, w as i32, h as i32);
+        match &surface.viewport {
+            Some(v) => v.set_destination(lw as i32, lh as i32),
+            None => wl.set_buffer_scale(self.scale as i32),
+        }
+        wl.frame(&self.qh, FrameCallbackData(wl.clone()));
+        buffer.attach_to(wl)?;
+        surface.layer.commit();
+        self.dirty = false;
+        self.frame_pending = true;
+        Ok(())
+    }
+
+    fn key_for(keysym: Keysym) -> Option<Key> {
+        Some(match keysym {
+            Keysym::Escape => Key::Escape,
+            Keysym::Return | Keysym::KP_Enter => Key::Enter,
+            k => {
+                let c = k.key_char()?;
+                if !c.is_ascii_alphabetic() {
+                    return None;
+                }
+                Key::Char(c)
+            }
+        })
+    }
+}
+
+/// Paint the menu onto a transparent, premultiplied canvas; `s` is the scale
+/// (physical px per logical px). Same look as the overlay's panels.
+fn paint(canvas: &mut Canvas, menu: &Menu, font: Option<&Font>, style: &Style, s: f32) {
+    let layout = menu.layout();
+    let bx = |r: &RectF| Box2 { x: r.x as f32 * s, y: r.y as f32 * s, w: r.w as f32 * s, h: r.h as f32 * s };
+    let big = style.radius * s;
+    let small = (big - 4.0 * s).max(3.0 * s);
+    let seg_radius = (small - 2.0 * s).max(2.0 * s);
+
+    // the same panel as the overlay's label, toolbar and action bar
+    let panel = bx(&layout.panel);
+    if style.shadow {
+        canvas.shadow(panel, big, 16.0 * s, 5.0 * s, Color(0, 0, 0, 80));
+        canvas.shadow(panel, big, 3.5 * s, 1.0 * s, Color(0, 0, 0, 70));
+    }
+    canvas.rounded_rect(panel, big, style.panel);
+    canvas.rounded_outline(panel, big, s, style.panel_border);
+
+    let text_px = font.map_or(style.font_size, |f| f.size) * s;
+    let neutral = style.hover.fade(2.2);
+    let centred = |canvas: &mut Canvas, b: Box2, text: &str, c: Color| {
+        if let Some(font) = font {
+            let tw = font.measure(text, text_px);
+            canvas.text(font, text, b.x + (b.w - tw) / 2.0, baseline(font, b, text_px), text_px, c);
+        }
+    };
+    let left = |canvas: &mut Canvas, b: Box2, text: &str, c: Color| {
+        if let Some(font) = font {
+            canvas.text(font, text, b.x, baseline(font, b, text_px), text_px, c);
+        }
+    };
+
+    left(canvas, bx(&layout.title), menu::TITLE, style.text_dim);
+
+    for row in &layout.rows {
+        left(canvas, bx(&row.label), row.field.label(), style.text);
+        if let Some(font) = font {
+            let b = bx(&row.hint);
+            let key = row.field.key().to_string();
+            let w = font.measure(&key, text_px);
+            canvas.text(font, &key, b.x + b.w - w, baseline(font, b, text_px), text_px, style.text_dim);
+        }
+
+        canvas.rounded_rect(bx(&row.track), small, style.hover);
+        let selected = menu.selected(row.field);
+        for (i, (rect, text)) in row.segs.iter().zip(menu.options(row.field)).enumerate() {
+            let b = bx(rect);
+            let this = Target::Seg(row.field, i);
+            let (over, down) = (menu.hover == Some(this), menu.pressed == Some(this));
+            let ink = if i == selected {
+                let fill = if menu.is_off(row.field, i) {
+                    neutral
+                } else if down {
+                    style.accent.mix(Color::BLACK, 0.2)
+                } else if over {
+                    style.accent.mix(Color::WHITE, 0.12)
+                } else {
+                    style.accent
+                };
+                canvas.rounded_rect(b, seg_radius, fill);
+                style.text
+            } else {
+                if down {
+                    canvas.rounded_rect(b, seg_radius, neutral);
+                } else if over {
+                    canvas.rounded_rect(b, seg_radius, style.hover);
+                }
+                if over || down { style.text } else { style.text_dim }
+            };
+            centred(canvas, b, &text, ink);
+        }
+    }
+
+    // Record is the default button, like Copy in the action bar; Cancel is dim
+    let b = bx(&layout.record);
+    let fill = match (menu.pressed == Some(Target::Record), menu.hover == Some(Target::Record)) {
+        (true, _) => style.accent.mix(Color::BLACK, 0.2),
+        (_, true) => style.accent.mix(Color::WHITE, 0.12),
+        _ => style.accent,
+    };
+    canvas.rounded_rect(b, small, fill);
+    centred(canvas, b, "Record", style.text);
+
+    let b = bx(&layout.cancel);
+    let (down, over) = (menu.pressed == Some(Target::Cancel), menu.hover == Some(Target::Cancel));
+    if down {
+        canvas.rounded_rect(b, small, neutral);
+    } else if over {
+        canvas.rounded_rect(b, small, style.hover);
+    }
+    centred(canvas, b, "Cancel", if over || down { style.text } else { style.text_dim });
+}
+
+/// The baseline that vertically centres capital letters in `b`.
+fn baseline(font: &Font, b: Box2, text_px: f32) -> f32 {
+    (b.y + (b.h + font.cap_height(text_px)) / 2.0).round()
+}
+
+impl CompositorHandler for App {
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
+
+    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        self.frame_pending = false;
+        self.maybe_draw();
+    }
+
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+
+    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+}
+
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl LayerShellHandler for App {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        self.menu.cancel();
+    }
+
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
+        if let Some(s) = &mut self.surface
+            && configure.new_size.0 > 0
+            && configure.new_size.1 > 0
+        {
+            s.size = configure.new_size;
+        }
+        self.configured = true;
+        self.dirty = true;
+        self.frame_pending = false;
+        self.maybe_draw();
+    }
+}
+
+impl SeatHandler for App {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+
+    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
+        }
+        if capability == Capability::Pointer
+            && self.pointer.is_none()
+            && let Ok(pointer) = self.seat_state.get_pointer(qh, &seat)
+        {
+            self.pointer_shape = self.cursor_shape.as_ref().map(|m| m.get_shape_device(&pointer, qh));
+            self.pointer = Some(pointer);
+        }
+    }
+
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
+        if capability == Capability::Keyboard
+            && let Some(k) = self.keyboard.take()
+        {
+            k.release();
+        }
+        if capability == Capability::Pointer
+            && let Some(p) = self.pointer.take()
+        {
+            p.release();
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl KeyboardHandler for App {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
+
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
+
+    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
+        if let Some(key) = Self::key_for(event.keysym) {
+            self.menu.key(key);
+            self.changed();
+        }
+    }
+
+    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+
+    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: Modifiers, _: RawModifiers, _: u32) {}
+}
+
+impl PointerHandler for App {
+    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        for event in events {
+            if self.surface.as_ref().is_none_or(|s| s.layer.wl_surface() != &event.surface) {
+                continue;
+            }
+            let pos = event.position;
+            match event.kind {
+                PointerEventKind::Enter { serial } => {
+                    self.enter_serial = Some(serial);
+                    self.cursor = None; // a new enter starts with no shape set
+                    self.menu.motion(pos);
+                }
+                PointerEventKind::Leave { .. } => self.menu.leave(),
+                PointerEventKind::Motion { .. } => self.menu.motion(pos),
+                PointerEventKind::Press { button: BTN_LEFT, .. } => self.menu.press(pos),
+                PointerEventKind::Release { button: BTN_LEFT, .. } => self.menu.release(pos),
+                _ => continue,
+            }
+            self.changed();
+        }
+    }
+}
+
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl ProvidesRegistryState for App {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_registry!(App);
+smithay_client_toolkit::delegate_dispatch2!(App);
+
+#[cfg(test)]
+mod preview {
+    use super::*;
+    use crate::image::Image;
+
+    /// Render the menu to PNGs so it can be looked at without opening it:
+    /// NOSHOT_MENU_PREVIEW_OUT=/tmp/claude-1000/menu.png cargo test menu_preview -- --ignored
+    /// writes menu-1x.png, menu-2x.png (defaults) and menu-hover-1x.png,
+    /// menu-hover-2x.png (some options changed, the pointer over a segment).
+    /// NOSHOT_PREVIEW_STYLE=file.toml uses that file's [style].
+    #[test]
+    #[ignore]
+    fn menu_preview() {
+        let Ok(out) = std::env::var("NOSHOT_MENU_PREVIEW_OUT") else { return };
+        let style = match std::env::var("NOSHOT_PREVIEW_STYLE") {
+            Ok(path) => crate::config::load(Some(std::path::Path::new(&path))).unwrap().style,
+            Err(_) => Style::default(),
+        };
+        let font = Font::load(&style.font, style.font_size);
+        let measure = |s: &str| font.as_ref().map_or(s.len() as f64 * 7.0, |f| f.measure(s, f.size) as f64);
+        let out = std::path::PathBuf::from(out);
+        let stem = out.file_stem().unwrap().to_string_lossy().into_owned();
+
+        for (name, hovered) in [("", false), ("-hover", true)] {
+            let mut menu = Menu::new(Choices::from_config(&Record::default()), &measure);
+            if hovered {
+                for c in ['a', 'd', 'd', 'q'] {
+                    menu.key(Key::Char(c));
+                }
+                let p = menu.layout().rows[4].segs[0];
+                menu.motion((p.x + 3.0, p.y + 3.0));
+            }
+            for scale in [1usize, 2] {
+                let (w, h) = (
+                    (menu.layout().size.0 * scale as f64).round() as usize,
+                    (menu.layout().size.1 * scale as f64).round() as usize,
+                );
+                let mut data = vec![0u8; w * h * 4];
+                let mut canvas = Canvas { data: &mut data, width: w, height: h, translucent: true };
+                paint(&mut canvas, &menu, font.as_ref(), &style, scale as f32);
+                // over a wallpaper-ish backdrop, so the shadow and corners show
+                let mut shown = Image::new(w as u32, h as u32);
+                for (i, (d, px)) in shown.data.as_chunks_mut::<4>().0.iter_mut().zip(data.as_chunks::<4>().0).enumerate() {
+                    let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+                    let bg = [(70.0 + 60.0 * y) as u32, (90.0 + 40.0 * x) as u32, (110.0 + 60.0 * (1.0 - y)) as u32];
+                    for k in 0..3 {
+                        d[k] = (px[k] as u32 + bg[k] * (255 - px[3] as u32) / 255).min(255) as u8;
+                    }
+                    d[3] = 255;
+                }
+                std::fs::write(out.with_file_name(format!("{stem}{name}-{scale}x.png")), shown.to_png().unwrap()).unwrap();
+            }
+        }
+    }
+}
