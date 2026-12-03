@@ -24,6 +24,11 @@ everything the Lua script does today, so the Lua script can be dropped.
   internal interface so it could be replaced later.
 - **Default output: H.264 in MP4** (plays everywhere). HEVC and AV1 are
   config options.
+- **Windows and picked screens go through the desktop portal** (gsr
+  `-w portal`): the portal's picker chooses the window or screen, and window
+  recordings follow the window when it moves or gets covered. Monitors given
+  by name (`--output`, or the focused one by default) stay direct, with no
+  dialog; regions are picked in noshot's own overlay.
 - **Full parity, in phases.** Each phase is usable on its own. Until the last
   phase, the Lua script keeps doing whatever isn't ported yet.
 
@@ -98,11 +103,14 @@ everything the Lua script does today, so the Lua script can be dropped.
     editor: selection only, bar `Record · Cancel`, window snapping included),
     passed as `-region`. Check how gsr interprets region coordinates on
     scaled monitors (logical vs physical) and convert.
-  - window: decide in phase 2 between (a) click a window in the overlay and
-    record its rectangle as a region (no dialog, but it doesn't follow the
-    window if it moves or gets covered) and (b) `-w portal` with a restored
-    session (follows the window, but the portal dialog shows up). Default
-    suggestion: (a), with (b) as an option.
+  - window, and a screen chosen interactively (`--window`, `--pick`): `-w
+    portal`, so the portal's picker (Hyprland's xdg-desktop-portal-hyprland)
+    chooses; the recording follows the window. Show the picker every time by
+    default (`-restore-portal-session no`), because a restored session would
+    silently reuse the previous window; `[record] portal_restore = false`
+    makes restoring an option. Cancelling the picker is a cancel, not an
+    error (check how gsr reports it). Check that the portal is installed and
+    give a clear error if not.
 - **Missing gsr:** a clear error notification ("Recording needs
   gpu-screen-recorder"), nothing else breaks.
 - **Config:** a `[record]` section in `noshot.toml`: `dir`
@@ -110,7 +118,7 @@ everything the Lua script does today, so the Lua script can be dropped.
   `quality` (`very_high`), `audio_codec` (`aac`), `cursor` (true), `audio` /
   `mic` defaults (false), `audio_device` (`default_output`), `mic_device`
   (`default_input`), `replay_seconds` (30), `replay_storage` (`ram`), and
-  `binary` (`gpu-screen-recorder`). Keep `noshot.example.toml ==
+  `portal_restore` (false), `binary` (`gpu-screen-recorder`). Keep `noshot.example.toml ==
   Config::default()`. Validate names against gsr's lists where cheap.
 
 ## Phases
@@ -124,8 +132,9 @@ clean, merged to `main` before the next one starts.
    `[record]` config, state file, socket control, saved notification, failure
    reporting. Unit-test the gsr command line and the IPC messages (against a
    fake socket); one short real recording, checked with ffprobe.
-2. **Region, window, pause.** The overlay's recording variant, the window
-   choice above, `record-pause` (`set-paused`, state file `paused`).
+2. **Region, window/screen picking, pause.** The overlay's recording variant
+   for regions, `--window` / `--pick` through the portal, `record-pause`
+   (`set-paused`, state file `paused`).
 3. **Replay.** `replay` (toggle; `-r`, `-ro`, `-replay-storage`),
    `replay-save` (`--seconds` via the socket), notifications with the saved
    clip.
