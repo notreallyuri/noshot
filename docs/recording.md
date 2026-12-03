@@ -81,6 +81,24 @@ everything the Lua script does today, so the Lua script can be dropped.
 - `--list-monitors`, `--list-audio-devices`, `--list-capture-options` help
   with validation and error messages.
 
+### Facts found while building phase 1
+
+- gsr creates the `-ipc` socket at startup, *before* the portal picker is
+  answered, so the socket alone doesn't mean recording began. noshot waits
+  for the socket **and** the output file (created once capture is running);
+  checked with a monitor recording, the portal path could not be exercised
+  (it opens a dialog).
+- A dismissed picker makes gsr exit, printing "desktop portal capture failed.
+  It seems like desktop portal capture was canceled by the user." (from the
+  binary's strings; not run). noshot looks for "canceled by the user" in the
+  log and treats it as a cancel.
+- gsr still writes "gsr info" lines to the log with `-v no`.
+- The kernel cuts `/proc/<pid>/comm` to 15 characters ("gpu-screen-reco"), so
+  the state's `comm=gpu-screen-recorder` is compared as a 15-char prefix.
+- `stop` replies with the saved path as `data` after the file is finalised;
+  the process exits right after. The man page footer says 6.1.5 while
+  `--version` says 6.2.0.
+
 ## Architecture
 
 - **No noshot daemon.** gsr itself is the long-running process. Every

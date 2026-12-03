@@ -57,6 +57,19 @@ records and forwards its screenshot modes here.
     tested. Runs after the overlay closes, like save/search; the text goes to
     the clipboard via `output::copy_text`. Models are downloaded on first use
     (see Library notes).
+  - `record/` — screen recording (`record`, `record-stop`, `status`), engine
+    gpu-screen-recorder (gsr). `mod.rs`: commands, `Spec` (noshot's job
+    description), `Engine` trait, state file, status JSON; `gsr.rs`: command
+    line, detached spawn, IPC client (`-ipc` socket). No daemon: gsr is the
+    long-running process, each `noshot record…` call is a short client. State
+    file `$XDG_RUNTIME_DIR/noshot-record.state` keeps the Lua script's
+    `key=value` format (the Noctalia widget reads it), and is written only once
+    recording has really begun (socket *and* output file exist: gsr creates the
+    socket before the portal picker is answered). A cancelled picker is
+    detected by gsr's log line "canceled by the user" and is not an error.
+    Record commands take `noshot-record.lock`, never the screenshot lock.
+    `[record]` config; record-only flags are rejected with screenshot modes
+    and vice versa (`main::misplaced_flags`).
   - `output.rs` — save, save-as dialog, clipboard, notifications.
   - `hyprland.rs` — IPC socket queries. `windows()` lists the snap targets,
     topmost first. Hyprland's `visible` flag is true even on hidden
@@ -144,10 +157,16 @@ binary.
 The Lua script's screenshot code is retired: `~/.local/bin/noshot` (Lua) only
 does recording / replay (`record`, `replay`, ...) and forwards `region`,
 `screen`, `window`, `all` (translated flags, `noshot/forward.lua`) to this
-binary. Still on the Lua script: recording, replay.
+binary. Still on the Lua script: pause, replay (record, record-stop, status are in this binary but the keybinds still call the Lua script until phase 4).
+
+Recording (gpu-screen-recorder, plan in `docs/recording.md`): phase 1 done
+(`record` toggle with the portal picker by default, `--pick` / `--window` /
+`--focused` / `--output`, `--audio`, `--mic`, `--no-cursor`, `--fps`,
+`--quality`, `--codec`, `record-stop`, `status`, `[record]` config; the Lua
+script still does pause and replay).
 
 Next, in order:
-1. Recording, driven by gpu-screen-recorder: planned in `docs/recording.md`
-   (decisions, architecture, phases 1–4, testing rules). Start with phase 1.
+1. Recording phase 2 (region overlay variant, `record-pause`), then phase 3
+   (replay), phase 4 (switch over); see `docs/recording.md`.
 
 Known gaps: rotated monitors only warn.
