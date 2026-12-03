@@ -3,8 +3,9 @@
 Screenshot tool for Hyprland, in Rust: freeze the screen, select a region on
 an editable overlay, then copy / save. Replaces the old Lua script of the same
 name (`~/projects/dotfiles/noshot`, still on `$PATH` as `~/.local/bin/noshot`),
-which kept breaking because it chained hyprpicker + slurp + grim and polled
-`hyprctl layers` to coordinate them.
+whose screenshot half kept breaking because it chained hyprpicker + slurp +
+grim and polled `hyprctl layers` to coordinate them. That script now only
+records and forwards its screenshot modes here.
 
 ## Design
 
@@ -140,12 +141,13 @@ config (incl. `[style]` for the overlay's look), notifications with actions. Pri
 ALT+Print (`region --instant`, in place of the Lua `window --pick`) use this
 binary.
 
-Still on the old Lua script: recording, replay.
+The Lua script's screenshot code is retired: `~/.local/bin/noshot` (Lua) only
+does recording / replay (`record`, `replay`, ...) and forwards `region`,
+`screen`, `window`, `all` (translated flags, `noshot/forward.lua`) to this
+binary. Still on the Lua script: recording, replay.
 
 Next, in order:
-1. Retire the Lua screenshot code (everything but recording/replay now runs
-   on this binary).
-2. Recording, built into noshot. Decided: no gpu-screen-recorder(-ui) or
+1. Recording, built into noshot. Decided: no gpu-screen-recorder(-ui) or
    other external recorder — the app should be complete by itself. Pick the
    capture/encode approach before porting anything from the Lua script.
 
