@@ -1,11 +1,11 @@
 # noshot
 
-Screenshot tool for Hyprland, in Rust: freeze the screen, select a region on
-an editable overlay, then copy / save. Replaces the old Lua script of the same
-name (`~/projects/dotfiles/noshot`, still on `$PATH` as `~/.local/bin/noshot`),
-whose screenshot half kept breaking because it chained hyprpicker + slurp +
-grim and polled `hyprctl layers` to coordinate them. That script now only
-records and forwards its screenshot modes here.
+Screenshot and screen-recording tool for Hyprland, in Rust: freeze the screen,
+select a region on an editable overlay, then copy / save; record through
+gpu-screen-recorder. It replaced an old Lua script of the same name (removed
+from the dotfiles in phase 4), whose screenshot half kept breaking because it
+chained hyprpicker + slurp + grim and polled `hyprctl layers` to coordinate
+them. This binary is now the only `noshot` on `$PATH`.
 
 ## Design
 
@@ -245,8 +245,16 @@ records and forwards its screenshot modes here.
   that contains the pattern and kill it. Use a pattern that can't match
   itself, e.g. `pgrep -f '[_]_notify-saved'`.
 - Install: `cargo install --path .` → `~/.cargo/bin/noshot`. Hyprland binds
-  (`~/projects/dotfiles/hypr/config/keybinds.lua`, `variables.lua`) call it
-  by full path, because the old Lua `noshot` comes first on `$PATH`.
+  (`~/projects/dotfiles/hypr/config/keybinds.lua`, `variables.lua`: one
+  `apps.noshot`) still call it by full path (not needed for `$PATH` any more).
+  Binds: Print `region`, SUPER+Print `screen`, SHIFT+Print `region --edit`,
+  ALT+Print `region --instant`, CTRL+Print `all`, SUPER+SHIFT+S `region --ocr`,
+  SUPER+SHIFT+A `region --search`; SUPER+SHIFT+R `record` (Hub; stops a running
+  recording), SUPER+SHIFT+ALT+R `record --region`, SUPER+CTRL+R `record-menu`
+  (live strip), SUPER+ALT+R `record-pause`, SUPER+SHIFT+F12 `replay`,
+  SUPER+F12 `replay-save`. The Noctalia plugin
+  (`~/projects/dotfiles/nothings/noctalia/noshot`) runs this binary and reads
+  the state file; the dotfiles installer no longer links a `noshot` command.
 
 ## State and roadmap
 
@@ -262,22 +270,16 @@ config (incl. `[style]` for the overlay's look), notifications with actions. Pri
 ALT+Print (`region --instant`, in place of the Lua `window --pick`) use this
 binary.
 
-The Lua script's screenshot code is retired: `~/.local/bin/noshot` (Lua) only
-does recording / replay (`record`, `replay`, ...) and forwards `region`,
-`screen`, `window`, `all` (translated flags, `noshot/forward.lua`) to this
-binary. Nothing is left only in the Lua script: record, record-stop, record-pause,
-replay, replay-save and status are all in this binary, but the keybinds still call the Lua
-script until phase 4.
+The Lua script is gone (phase 4): `~/.local/bin/noshot`, `~/.config/noshot`
+and the dotfiles' `noshot/` directory were removed, wf-recorder is no longer a
+dependency, and every bind and the Noctalia plugin call this binary.
 
-Recording (gpu-screen-recorder, plan in `docs/recording.md`): phase 1 done
-(`record` toggle with the portal picker by default, `--pick` / `--window` /
-`--focused` / `--output`, `--audio`, `--mic`, `--no-cursor`, `--fps`,
-`--quality`, `--codec`, `record-stop`, `status`, `[record]` config). Pause (`record-pause`), PipeWire audio routing, the live strip and
-`record-menu` are done too (the keybind for `record-menu` is still to be added), and phase 3,
-replay (`replay`, `replay-save`).
+Recording (gpu-screen-recorder, plan in `docs/recording.md`): all phases done:
+`record` (Hub options menu, or direct with flags), `--region`, `record-pause`,
+PipeWire audio routing, the live strip (`record-menu`), `replay` /
+`replay-save`, and the switch over from the Lua script.
 
-Next, in order:
-1. Recording: phase 4 (switch over); see `docs/recording.md`.
-   (Region recording, `--region`, is done; it has no keybind yet.)
+Next: nothing planned. Possible later work: a built-in recording engine
+(see "Later" in `docs/recording.md`).
 
 Known gaps: rotated monitors only warn.

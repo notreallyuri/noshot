@@ -323,13 +323,31 @@ clean, merged to `main` before the next one starts.
    `replay_target`, focused monitor by default),
    `replay-save` (`--seconds` via the socket), notifications with the saved
    clip.
-4. **Switch over.** Point the record/replay keybinds at this binary, update
-   the Noctalia plugin (its bundled `bin/noshot.lua`, settings that still
-   mention satty/editor/OCR language, README), remove the Lua script entirely
-   (nothing will be left in it) and its `~/.local/bin/noshot` symlink (the
-   dotfiles installer in `src/helpers.rs` creates it; make `noshot` on `$PATH`
-   this binary instead, so binds no longer need the full path), drop
-   wf-recorder, update CLAUDE.md.
+4. **Switch over.** *Done* (2026-12-03). The dotfiles now have a single
+   `apps.noshot = ~/.cargo/bin/noshot`; the Lua script (`dotfiles/noshot/`,
+   `~/.config/noshot`, `~/.local/bin/noshot`) is deleted; the dotfiles
+   installer no longer links a `noshot` command (its environment check warns if
+   `noshot` is missing from `$PATH`); wf-recorder and the grim/slurp/satty/
+   tesseract notes are gone from the README; the Noctalia plugin runs this
+   binary (setting `binary_path`; the config-sync drop-in, satty/editor/OCR
+   language/recorder settings, `--delay`, `window --pick` and `last` are gone).
+   Final binds:
+
+   | Key | Command |
+   |---|---|
+   | Print | `region` |
+   | SUPER+Print | `screen` |
+   | SHIFT+Print | `region --edit` |
+   | ALT+Print | `region --instant` |
+   | CTRL+Print | `all` |
+   | SUPER+SHIFT+S | `region --ocr` |
+   | SUPER+SHIFT+A | `region --search` |
+   | SUPER+SHIFT+R | `record` (Hub; stops a running recording) |
+   | SUPER+SHIFT+ALT+R | `record --region` |
+   | SUPER+CTRL+R | `record-menu` (live strip) |
+   | SUPER+ALT+R | `record-pause` |
+   | SUPER+SHIFT+F12 | `replay` |
+   | SUPER+F12 | `replay-save` |
 
 ## Later (only if gsr becomes a problem)
 
