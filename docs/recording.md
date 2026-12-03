@@ -31,15 +31,41 @@ everything the Lua script does today, so the Lua script can be dropped.
   Direct, dialog-free paths stay: `--focused`, `--output DP-1`, and
   `[record] target = "focused"` to make that the default. Regions are picked
   in noshot's own overlay.
-- **`record` opens a small options menu first.** Plain `noshot record` (no
-  target or option flag) shows audio, mic, cursor, auto-stop duration, fps
-  and quality in a floating panel styled from `[style]`; **Record** continues
-  to the portal picker as above, **Cancel** exits quietly. Any option flag
-  (or `[record] menu = false`) skips it, so keybinds stay one keypress. The
-  menu starts from `[record]` every time and its choices apply to that
+- **`record` opens the Hub options menu first** (user decisions,
+  2026-12-03). Plain `noshot record` (no target or option flag) shows a small
+  floating panel styled from `[style]`: header "New recording" and a close
+  button; a big central red **record button** (with "Record" and an Enter
+  keycap under it); **on/off icon toggles** on its left (desktop audio,
+  microphone, cursor); **value chips** on its right (auto-stop, FPS,
+  quality), each showing its current value, a click opens a small list; a dim
+  key-hint line at the bottom. The record button continues to the portal
+  picker as above, Esc or the close button exits quietly. Any option flag (or
+  `[record] menu = false`) skips the menu, so keybinds stay one keypress.
+  The menu starts from `[record]` every time and its choices apply to that
   recording only; it has no target choice, the picker does that. Auto-stop is
   `[record] duration` / `--duration SECS`, done by a detached `__record-timer`
-  helper that only stops the recording it was started for.
+  helper that only stops the recording it was started for. Keys: Enter
+  records, A/M/C toggle, D/F/Q step to the next value, Tab / arrows move a
+  keyboard focus ring, Space or Enter activate the focused control.
+- **`noshot record-menu` is the one key for the menu** (user decisions,
+  2026-12-03). With no recording running it opens the Hub. During a recording
+  it opens the **live strip**: elapsed time, Resume, microphone and
+  desktop-sound toggles, the auto-stop chip (time left; Off / +30s / +1m /
+  +5m), Stop & save, and a close button. Opening the strip **pauses** the
+  recording and closing it **resumes** (so the strip never appears in a
+  full-screen recording). Enter or Esc close and resume, P closes and stays
+  paused, M / A / D work as in the Hub, S stops and saves. Cursor, FPS and
+  quality can't change live (gsr fixes them at start), so the strip has no
+  control for them. The strip is a *later* step: design in the Figma file
+  (`live-strip`), not built with the Hub.
+- **Audio is always routed through noshot's own PipeWire sources** (user
+  decision, 2026-12-03): one fed by the microphone, one by desktop sound.
+  gsr records those, so each can be muted and unmuted mid-recording without
+  touching the system microphone. What is off at start starts muted, and a
+  recording therefore always has an audio track (silent when nothing is on).
+  Reason: gsr's IPC has no audio control (only stop, save-replay,
+  toggle-pause, set-paused and the replay toggles), and choosing sources at
+  start would freeze the choice for the whole recording.
 - **`replay` stays direct by default** (the focused monitor): the buffer is
   armed and forgotten, often at login, so a dialog every time defeats it.
   `[record] replay_target` can name a monitor, or be `"pick"` (best with
@@ -156,10 +182,22 @@ everything the Lua script does today, so the Lua script can be dropped.
     makes restoring an option. Cancelling the picker is a cancel, not an
     error (check how gsr reports it). Check that the portal is installed and
     give a clear error if not.
-- **Options menu:** logic in `src/record/menu.rs`, surface in
-  `src/record/menu_wl.rs`. It runs inside `start`, after the target is
-  checked and before gsr is spawned; the surface and the Wayland connection
-  are closed first. The record lock is held while it is open, like the picker.
+- **Options menu (the Hub):** logic in `src/record/menu.rs` (pure: layout,
+  hit tests, keys, focus order, chip lists), surface and painting in
+  `src/record/menu_wl.rs`, vector icons in `src/icons.rs`. It runs inside
+  `start`, after the target is checked and before gsr is spawned; the surface
+  and the Wayland connection are closed first. The record lock is held while
+  it is open, like the picker. The layer surface is sized once to the panel
+  plus room below for the tallest chip list plus a shadow margin, transparent
+  everywhere else; input outside the panel and the open list counts as
+  "outside" (closes the list). That is simpler and more robust than growing
+  the surface while a list is open (no resize round trip, no flicker).
+  `[style] record` is the record red.
+- **Live strip and `record-menu`** (later step): a second small layer surface
+  (same module family) driven by the running recording's state file; it
+  pauses via `set-paused` on open and resumes on close; the timer helper is
+  replaced when the auto-stop chip changes. Mic / desktop toggles set the
+  mute of noshot's PipeWire sources (see the audio decision).
 - **Missing gsr:** a clear error notification ("Recording needs
   gpu-screen-recorder"), nothing else breaks.
 - **Config:** a `[record]` section in `noshot.toml`: `dir`
@@ -183,8 +221,13 @@ clean, merged to `main` before the next one starts.
    `[record]` config, state file, socket control, saved notification, failure
    reporting. Unit-test the gsr command line and the IPC messages (against a
    fake socket); one short real recording, checked with ffprobe.
-2. **Region and pause.** The overlay's recording variant for regions
-   (`--region`), `record-pause` (`set-paused`, state file `paused`).
+2. **Order of work after phase 1** (decided 2026-12-03):
+   1. **The Hub** options menu (done first; no recording needed).
+   2. **Pause + `record-pause`** (`set-paused`, state file `paused`), pulled
+      forward from the old phase 2 because the live strip needs it.
+   3. **Live strip + `record-menu` + PipeWire audio routing.**
+   4. **Region recording** (the rest of the old phase 2): the overlay's
+      recording variant for regions (`--region`).
 3. **Replay.** `replay` (toggle; `-r`, `-ro`, `-replay-storage`; target from
    `replay_target`, focused monitor by default),
    `replay-save` (`--seconds` via the socket), notifications with the saved
