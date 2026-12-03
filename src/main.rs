@@ -1,6 +1,7 @@
 mod config;
 mod draw;
 mod hyprland;
+mod icons;
 mod image;
 mod ocr;
 mod output;
