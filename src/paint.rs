@@ -135,14 +135,11 @@ impl Canvas<'_> {
     /// Fill a box with rounded corners, anti-aliased along the edges.
     pub fn rounded_rect(&mut self, b: Box2, radius: f32, c: Color) {
         let r = radius.min(b.w / 2.0).min(b.h / 2.0).max(0.0);
-        let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
-        let (hx, hy) = (b.w / 2.0 - r, b.h / 2.0 - r);
         for y in Self::span(b.y, b.y + b.h, self.height) {
             for x in Self::span(b.x, b.x + b.w, self.width) {
-                // signed distance to a rounded box, sampled at the pixel centre
-                let qx = ((x as f32 + 0.5 - cx).abs() - hx).max(0.0);
-                let qy = ((y as f32 + 0.5 - cy).abs() - hy).max(0.0);
-                let outside = (qx * qx + qy * qy).sqrt() - r;
+                // signed distance to the rounded box, negative inside (with a
+                // radius under half a pixel the interior must not stop at 0)
+                let outside = Self::sdf(b, r, x, y);
                 // straight edges: coverage from how much of the pixel is inside
                 let ex = (b.x + b.w).min(x as f32 + 1.0) - b.x.max(x as f32);
                 let ey = (b.y + b.h).min(y as f32 + 1.0) - b.y.max(y as f32);
@@ -337,6 +334,19 @@ mod tests {
         for bad in ["", "0a84ff", "#fff", "#12345", "#gg0000", "#0a84ff1", "#ééé"] {
             let e = Color::parse(bad).unwrap_err();
             assert!(e.contains("#rrggbb"), "{e}");
+        }
+    }
+
+    #[test]
+    fn square_corners_fill_opaque() {
+        // radius 0 used to give the whole interior coverage 0.5 (half see-through)
+        for r in [0.0, 0.3, 4.0] {
+            let mut data = vec![0u8; 20 * 20 * 4];
+            let mut c = Canvas { data: &mut data, width: 20, height: 20, translucent: true };
+            c.rounded_rect(Box2 { x: 2.0, y: 2.0, w: 16.0, h: 16.0 }, r, Color(10, 20, 30, 255));
+            for (x, y) in [(10, 10), (5, 5), (12, 4), (2, 10), (17, 10)] {
+                assert_eq!(&data[(y * 20 + x) * 4..][..4], &[30, 20, 10, 255], "radius {r} at {x},{y}");
+            }
         }
     }
 
