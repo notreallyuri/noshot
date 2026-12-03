@@ -1,0 +1,277 @@
+mod config;
+mod hyprland;
+mod image;
+mod output;
+mod paint;
+mod ui;
+mod wayland;
+
+use std::fs::File;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, anyhow};
+use clap::{Parser, ValueEnum};
+
+use crate::config::{Act, Config, SaveMode};
+use crate::image::{Rect, compose};
+use crate::ui::Action;
+use crate::wayland::Session;
+
+/// Freeze, select and capture on Hyprland.
+///
+/// Settings live in ~/.config/nothings/noshot.toml (see --default-config);
+/// the flags below override them for one run.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    /// What to capture.
+    #[arg(value_enum, default_value_t = Mode::Region)]
+    mode: Mode,
+
+    /// Monitor for `screen` (default: the focused one).
+    #[arg(long, short)]
+    output: Option<String>,
+
+    /// Include the mouse pointer.
+    #[arg(long)]
+    cursor: bool,
+
+    /// Write the PNG to stdout and do nothing else (no save, copy or notification).
+    #[arg(long)]
+    stdout: bool,
+
+    /// Leave copying out of the default action.
+    #[arg(long)]
+    no_copy: bool,
+
+    /// Leave saving out of the default action.
+    #[arg(long)]
+    no_save: bool,
+
+    /// Pick where to save in the desktop's save dialog.
+    #[arg(long)]
+    ask: bool,
+
+    /// `region`: capture as soon as the drag ends, skipping the editing step.
+    #[arg(long)]
+    instant: bool,
+
+    /// Notify on every success, whatever the config says.
+    #[arg(long, conflicts_with = "no_notify")]
+    notify: bool,
+
+    /// Send no notifications at all, not even for errors.
+    #[arg(long)]
+    no_notify: bool,
+
+    /// Where to save captures.
+    #[arg(long, env = "NOSHOT_DIR")]
+    dir: Option<PathBuf>,
+
+    /// strftime pattern for file names.
+    #[arg(long)]
+    name_format: Option<String>,
+
+    /// Read settings from this file instead.
+    #[arg(long)]
+    config: Option<PathBuf>,
+
+    /// Print a commented config with every default, then exit.
+    #[arg(long)]
+    default_config: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Mode {
+    /// Drag a rectangle on the frozen screen (click for a whole monitor), adjust it, then pick an action.
+    Region,
+    /// One whole monitor, no interaction.
+    Screen,
+    /// Every monitor stitched together.
+    All,
+}
+
+/// The config file with the command line applied on top.
+struct Settings {
+    copy: bool,
+    save: bool,
+    ask: bool,
+    dir: PathBuf,
+    name_format: String,
+    cursor: bool,
+    instant: bool,
+    notify_save: bool,
+    notify_copy: bool,
+    notify_errors: bool,
+}
+
+impl Settings {
+    fn new(cli: &Cli, cfg: Config) -> Self {
+        let default_has = |a| cfg.actions.default.contains(&a);
+        Self {
+            copy: default_has(Act::Copy) && !cli.no_copy,
+            save: default_has(Act::Save) && !cli.no_save,
+            ask: cli.ask || cfg.save.mode == SaveMode::Ask,
+            dir: cli.dir.clone().unwrap_or_else(|| config::expand(&cfg.save.dir)),
+            name_format: cli.name_format.clone().unwrap_or(cfg.save.name_format),
+            cursor: cli.cursor || cfg.capture.cursor,
+            instant: cli.instant || cfg.region.instant,
+            notify_save: !cli.no_notify && (cli.notify || cfg.notify.on_save),
+            notify_copy: !cli.no_notify && (cli.notify || cfg.notify.on_copy),
+            notify_errors: !cli.no_notify && !cli.stdout && cfg.notify.errors,
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    match args.next().and_then(|a| a.into_string().ok()).as_deref() {
+        Some(output::SERVE_CLIPBOARD) => return report(output::serve_clipboard()),
+        Some(output::NOTIFY_SAVED) => {
+            let summary = args.next().unwrap_or_default();
+            let path = PathBuf::from(args.next().unwrap_or_default());
+            return report(output::run_notify_saved(&summary.to_string_lossy(), &path));
+        }
+        _ => {}
+    }
+
+    let cli = Cli::parse();
+    if cli.default_config {
+        print!("{}", config::EXAMPLE);
+        return ExitCode::SUCCESS;
+    }
+
+    let cfg = match config::load(cli.config.as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            // a broken config is worth a popup: otherwise Print just silently does nothing
+            eprintln!("noshot: {e:#}");
+            if !cli.no_notify && !cli.stdout {
+                output::notify_error(&format!("{e:#}"));
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    let settings = Settings::new(&cli, cfg);
+
+    match run(&cli, &settings) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1), // cancelled: nothing to report
+        Err(e) => {
+            eprintln!("noshot: {e:#}");
+            if settings.notify_errors {
+                output::notify_error(&format!("{e:#}"));
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn report(result: Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("noshot: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// One capture at a time: a second instance would photograph the first one's
+/// overlay. The lock is a kernel file lock, so it vanishes with the process —
+/// there is no stale lock to clean up after a crash.
+fn single_instance() -> Result<Option<File>> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let file = File::create(dir.join("noshot.lock")).context("creating the lock file")?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e).context("locking"),
+    }
+}
+
+/// Ok(false) when the user cancelled or another capture is already running.
+fn run(cli: &Cli, s: &Settings) -> Result<bool> {
+    let Some(lock) = single_instance()? else {
+        eprintln!("noshot: another capture is already in progress");
+        return Ok(false);
+    };
+
+    let mut session = Session::connect()?;
+
+    let mut action = Action::Default;
+    let image = match cli.mode {
+        Mode::Region => {
+            session.capture(None, s.cursor)?;
+            let Some((area, chosen)) = session.select(s.instant)? else { return Ok(false) };
+            action = chosen;
+            compose(session.shots(), area)
+        }
+        Mode::Screen => {
+            let name = match &cli.output {
+                Some(n) => n.clone(),
+                None => hyprland::focused_monitor()
+                    .or_else(|e| session.monitor_names().into_iter().next().ok_or(e))?,
+            };
+            let shots = session.capture(Some(&name), s.cursor)?;
+            compose(shots, shots[0].logical)
+        }
+        Mode::All => {
+            let shots = session.capture(None, s.cursor)?;
+            let area = shots.iter().map(|s| s.logical).reduce(|a, b| a.union(&b)).unwrap_or(Rect::new(0, 0, 0, 0));
+            compose(shots, area)
+        }
+    }
+    .ok_or_else(|| anyhow!("the selection is not on any monitor"))?;
+
+    // the screen is ours again; everything from here is bookkeeping
+    drop(session);
+    drop(lock);
+
+    let png = image.to_png()?;
+
+    if cli.stdout {
+        let mut out = std::io::stdout().lock();
+        out.write_all(&png)?;
+        out.flush()?;
+        return Ok(true);
+    }
+
+    // a button picked in the overlay does exactly that, whatever the default is
+    let (want_copy, want_save) = match action {
+        Action::Copy => (true, false),
+        Action::Save => (false, true),
+        Action::Default => (s.copy, s.save),
+    };
+
+    // copy first: it's instant, and the save dialog may sit open a while
+    let copied = want_copy
+        && match output::copy(&png) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("noshot: {e:#}");
+                if s.notify_errors {
+                    output::notify_error(&format!("Not copied: {e:#}"));
+                }
+                false
+            }
+        };
+
+    let saved = match (want_save, s.ask) {
+        (false, _) => None,
+        (true, false) => Some(output::save(&png, &s.dir, &s.name_format)?),
+        (true, true) => output::save_as(&png, &s.dir, &s.name_format)?,
+    };
+
+    match (&saved, copied) {
+        (Some(path), copied) if s.notify_save => {
+            let summary = if copied { "Screenshot copied and saved" } else { "Screenshot saved" };
+            output::notify_saved(summary, path);
+        }
+        (None, true) if s.notify_copy => output::notify("Screenshot copied", "", None),
+        _ => {}
+    }
+    Ok(true)
+}

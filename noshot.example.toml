@@ -1,0 +1,26 @@
+# noshot settings — copy to ~/.config/nothings/noshot.toml and change what
+# you need; every key is optional and these are the defaults.
+# Command-line flags override this file.
+
+[actions]
+# What Enter or a double-click does in `region`, and what `screen` and
+# `all` do. The Copy and Save buttons always do just that one thing.
+default = ["copy", "save"]
+
+[save]
+dir = "~/Pictures/Screenshots"
+name_format = "%Y-%m-%d_%H-%M-%S"   # strftime, ".png" is added
+# "auto": write straight into `dir`
+# "ask":  open the desktop's save dialog, starting in `dir`
+mode = "auto"
+
+[notify]
+on_save = true    # with Open / Show in folder / Delete buttons
+on_copy = false   # for copies that weren't also saved
+errors = true
+
+[region]
+instant = false   # capture as soon as the drag ends, no editing step
+
+[capture]
+cursor = false    # include the mouse pointer

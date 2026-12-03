@@ -1,0 +1,634 @@
+//! The selection editor: what the pointer and keys do to the selection, and
+//! where the size label and the action bar go. Pure logic in logical
+//! compositor coordinates; wayland.rs feeds it events and paints the result.
+
+use crate::image::Rect;
+use crate::paint::Font;
+
+/// Font size of the label and the buttons, in logical px.
+pub const TEXT_PX: f32 = 13.0;
+pub const LABEL_H: f64 = 24.0;
+const LABEL_PAD_X: f64 = 8.0;
+pub const BUTTON_H: f64 = 30.0;
+const BUTTON_PAD_X: f64 = 14.0;
+pub const BAR_PAD: f64 = 4.0;
+const BUTTON_GAP: f64 = 2.0;
+const BAR_H: f64 = BUTTON_H + 2.0 * BAR_PAD;
+/// Space between the selection and the label or bar.
+const GAP: f64 = 8.0;
+/// How close to a monitor edge the label and bar may sit.
+const MARGIN: f64 = 6.0;
+pub const HANDLE_R: f64 = 5.0;
+/// How far from a handle a press still grabs it.
+const HANDLE_HIT: f64 = 10.0;
+/// A press and release closer than this (logical px) is a click, not a drag.
+const CLICK_SLOP: f64 = 3.0;
+const DOUBLE_CLICK_MS: u32 = 400;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Whatever the command line asked for: copy and save unless told otherwise.
+    Default,
+    Copy,
+    Save,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outcome {
+    Pending,
+    Done(Rect, Action),
+    Cancelled,
+}
+
+pub const BUTTONS: [(&str, Option<Action>); 3] =
+    [("Copy", Some(Action::Copy)), ("Save", Some(Action::Save)), ("Cancel", None)];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handle {
+    NW,
+    N,
+    NE,
+    E,
+    SE,
+    S,
+    SW,
+    W,
+}
+
+impl Handle {
+    pub const ALL: [Handle; 8] =
+        [Handle::NW, Handle::N, Handle::NE, Handle::E, Handle::SE, Handle::S, Handle::SW, Handle::W];
+
+    pub fn point(self, r: Rect) -> (f64, f64) {
+        let (l, t, rt, b) = (r.x as f64, r.y as f64, r.right() as f64, r.bottom() as f64);
+        let (cx, cy) = ((l + rt) / 2.0, (t + b) / 2.0);
+        match self {
+            Handle::NW => (l, t),
+            Handle::N => (cx, t),
+            Handle::NE => (rt, t),
+            Handle::E => (rt, cy),
+            Handle::SE => (rt, b),
+            Handle::S => (cx, b),
+            Handle::SW => (l, b),
+            Handle::W => (l, cy),
+        }
+    }
+
+    /// Which edges (left, right, top, bottom) this handle drags.
+    fn edges(self) -> (bool, bool, bool, bool) {
+        match self {
+            Handle::NW => (true, false, true, false),
+            Handle::N => (false, false, true, false),
+            Handle::NE => (false, true, true, false),
+            Handle::E => (false, true, false, false),
+            Handle::SE => (false, true, false, true),
+            Handle::S => (false, false, false, true),
+            Handle::SW => (true, false, false, true),
+            Handle::W => (true, false, false, false),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    Crosshair,
+    Move,
+    Grabbing,
+    Resize(Handle),
+    Pointer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    Enter,
+    Escape,
+    Copy,
+    Save,
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+}
+
+/// A box in logical coordinates; unlike `Rect`, not snapped to whole pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RectF {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl RectF {
+    fn contains(&self, (x, y): (f64, f64)) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+
+    fn overlaps(&self, o: &RectF) -> bool {
+        self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
+    }
+
+    fn outer(&self) -> Rect {
+        let x = self.x.floor() as i32;
+        let y = self.y.floor() as i32;
+        Rect::new(x, y, (self.x + self.w).ceil() as i32 - x, (self.y + self.h).ceil() as i32 - y)
+    }
+}
+
+pub struct Monitor {
+    pub rect: Rect,
+    /// physical pixels per logical pixel
+    pub scale: f64,
+}
+
+/// Everything there is to paint, in logical coordinates.
+#[derive(Debug, PartialEq)]
+pub struct Layout {
+    pub sel: Option<Rect>,
+    pub handles: bool,
+    pub label: Option<(RectF, String)>,
+    /// the bar and each button in it
+    pub bar: Option<(RectF, Vec<RectF>)>,
+    pub hover: Option<usize>,
+    pub pressed: Option<usize>,
+}
+
+impl Layout {
+    /// The area this layout paints on, for working out what to redraw.
+    pub fn bounds(&self) -> Option<Rect> {
+        let pad = (HANDLE_R + 3.0).ceil() as i32;
+        let mut parts = Vec::new();
+        if let Some(s) = self.sel {
+            parts.push(Rect::new(s.x - pad, s.y - pad, s.w + 2 * pad, s.h + 2 * pad));
+        }
+        if let Some((r, _)) = &self.label {
+            parts.push(r.outer());
+        }
+        if let Some((r, _)) = &self.bar {
+            parts.push(r.outer());
+        }
+        parts.into_iter().reduce(|a, b| a.union(&b))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drag {
+    None,
+    New { anchor: (f64, f64) },
+    Move { start: (f64, f64), orig: Rect },
+    Resize { handle: Handle, start: (f64, f64), orig: Rect },
+    Button(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hit {
+    Button(usize),
+    Handle(Handle),
+    Inside,
+    Outside,
+}
+
+pub struct Editor {
+    monitors: Vec<Monitor>,
+    desktop: Rect,
+    sel: Option<Rect>,
+    drag: Drag,
+    pointer: Option<(f64, f64)>,
+    /// time of the last press inside the selection, for double-clicks
+    last_press: Option<u32>,
+    /// finish as soon as a drag ends, the way slurp does
+    instant: bool,
+    pub outcome: Outcome,
+}
+
+fn text_width(font: Option<&Font>, s: &str) -> f64 {
+    match font {
+        Some(f) => f.measure(s, TEXT_PX) as f64,
+        None => s.chars().count() as f64 * TEXT_PX as f64 * 0.55,
+    }
+}
+
+impl Editor {
+    pub fn new(monitors: Vec<Monitor>, instant: bool) -> Self {
+        let desktop = monitors.iter().map(|m| m.rect).reduce(|a, b| a.union(&b)).unwrap_or(Rect::new(0, 0, 0, 0));
+        Self {
+            monitors,
+            desktop,
+            sel: None,
+            drag: Drag::None,
+            pointer: None,
+            last_press: None,
+            instant,
+            outcome: Outcome::Pending,
+        }
+    }
+
+    /// The monitor containing the point, or else the nearest one.
+    fn monitor_near(&self, (x, y): (f64, f64)) -> &Monitor {
+        let dist = |m: &Monitor| {
+            let r = m.rect;
+            let dx = (r.x as f64 - x).max(0.0).max(x - r.right() as f64);
+            let dy = (r.y as f64 - y).max(0.0).max(y - r.bottom() as f64);
+            dx * dx + dy * dy
+        };
+        self.monitors.iter().min_by(|a, b| dist(a).total_cmp(&dist(b))).expect("at least one monitor")
+    }
+
+    /// Size the capture will come out at, in physical pixels.
+    fn pixel_size(&self, sel: Rect) -> (i64, i64) {
+        let scale = self
+            .monitors
+            .iter()
+            .filter(|m| m.rect.intersect(&sel).is_some())
+            .map(|m| m.scale)
+            .fold(1.0_f64, f64::max);
+        ((sel.w as f64 * scale).round() as i64, (sel.h as f64 * scale).round() as i64)
+    }
+
+    pub fn layout(&self, font: Option<&Font>) -> Layout {
+        let Some(sel) = self.sel else {
+            return Layout { sel: None, handles: false, label: None, bar: None, hover: None, pressed: None };
+        };
+        let (l, t, r, b) = (sel.x as f64, sel.y as f64, sel.right() as f64, sel.bottom() as f64);
+        let cx = (l + r) / 2.0;
+        let idle = self.drag == Drag::None || matches!(self.drag, Drag::Button(_));
+
+        // the action bar: below, else above, else inside along the bottom
+        let bar = idle.then(|| {
+            let widths: Vec<f64> = BUTTONS.iter().map(|(s, _)| text_width(font, s) + 2.0 * BUTTON_PAD_X).collect();
+            let w = widths.iter().sum::<f64>() + BUTTON_GAP * (widths.len() - 1) as f64 + 2.0 * BAR_PAD;
+
+            let below = self.monitor_near((cx, b - 1.0)).rect;
+            let above = self.monitor_near((cx, t)).rect;
+            let y = if b + GAP + BAR_H <= below.bottom() as f64 - MARGIN {
+                b + GAP
+            } else if t - GAP - BAR_H >= above.y as f64 + MARGIN {
+                t - GAP - BAR_H
+            } else {
+                (b - GAP - BAR_H).clamp(below.y as f64 + MARGIN, below.bottom() as f64 - MARGIN - BAR_H)
+            };
+            let mon = if y >= t { below } else { above };
+            let x = (r - w).min(mon.right() as f64 - MARGIN - w).max(mon.x as f64 + MARGIN);
+
+            let bar = RectF { x, y, w, h: BAR_H };
+            let mut bx = x + BAR_PAD;
+            let buttons = widths
+                .iter()
+                .map(|&bw| {
+                    let rect = RectF { x: bx, y: y + BAR_PAD, w: bw, h: BUTTON_H };
+                    bx += bw + BUTTON_GAP;
+                    rect
+                })
+                .collect::<Vec<_>>();
+            (bar, buttons)
+        });
+
+        // the size label: above the top-left corner, else just inside it
+        let (pw, ph) = self.pixel_size(sel);
+        let text = format!("{pw} × {ph}");
+        let w = text_width(font, &text) + 2.0 * LABEL_PAD_X;
+        let mon = self.monitor_near((l, t)).rect;
+        let x = l.min(mon.right() as f64 - MARGIN - w).max(mon.x as f64 + MARGIN);
+        let mut label = RectF { x, y: t - GAP - LABEL_H, w, h: LABEL_H };
+        let collides = bar.as_ref().is_some_and(|(b, _)| b.overlaps(&label));
+        if label.y < mon.y as f64 + MARGIN || collides {
+            label.x = (l + GAP).min(mon.right() as f64 - MARGIN - w).max(mon.x as f64 + MARGIN);
+            label.y = t.max(mon.y as f64) + GAP;
+        }
+
+        let hover = match (self.drag, self.pointer) {
+            (Drag::None, Some(p)) => bar.as_ref().and_then(|(_, bs)| bs.iter().position(|b| b.contains(p))),
+            _ => None,
+        };
+        let pressed = match self.drag {
+            Drag::Button(i) => Some(i),
+            _ => None,
+        };
+
+        Layout {
+            sel: Some(sel),
+            handles: !matches!(self.drag, Drag::New { .. }),
+            label: Some((label, text)),
+            bar,
+            hover,
+            pressed,
+        }
+    }
+
+    fn hit(&self, p: (f64, f64), font: Option<&Font>) -> Hit {
+        let Some(sel) = self.sel else { return Hit::Outside };
+        let layout = self.layout(font);
+        if let Some((_, buttons)) = &layout.bar
+            && let Some(i) = buttons.iter().position(|b| b.contains(p))
+        {
+            return Hit::Button(i);
+        }
+        // corners first: on a small selection they would otherwise lose to the edges
+        let near = |h: Handle| {
+            let (hx, hy) = h.point(sel);
+            ((hx - p.0).powi(2) + (hy - p.1).powi(2)).sqrt() <= HANDLE_HIT
+        };
+        for h in [Handle::NW, Handle::NE, Handle::SE, Handle::SW] {
+            if near(h) {
+                return Hit::Handle(h);
+            }
+        }
+        let (l, t, r, b) = (sel.x as f64, sel.y as f64, sel.right() as f64, sel.bottom() as f64);
+        let within_x = p.0 >= l && p.0 <= r;
+        let within_y = p.1 >= t && p.1 <= b;
+        let edge = HANDLE_HIT * 0.6;
+        if within_x && (p.1 - t).abs() <= edge {
+            return Hit::Handle(Handle::N);
+        }
+        if within_x && (p.1 - b).abs() <= edge {
+            return Hit::Handle(Handle::S);
+        }
+        if within_y && (p.0 - l).abs() <= edge {
+            return Hit::Handle(Handle::W);
+        }
+        if within_y && (p.0 - r).abs() <= edge {
+            return Hit::Handle(Handle::E);
+        }
+        if sel.contains(p.0, p.1) { Hit::Inside } else { Hit::Outside }
+    }
+
+    pub fn cursor(&self, font: Option<&Font>) -> Cursor {
+        match self.drag {
+            Drag::New { .. } => Cursor::Crosshair,
+            Drag::Move { .. } => Cursor::Grabbing,
+            Drag::Resize { handle, .. } => Cursor::Resize(handle),
+            Drag::Button(_) => Cursor::Pointer,
+            Drag::None => match self.pointer.map(|p| self.hit(p, font)) {
+                Some(Hit::Button(_)) => Cursor::Pointer,
+                Some(Hit::Handle(h)) => Cursor::Resize(h),
+                Some(Hit::Inside) => Cursor::Move,
+                _ => Cursor::Crosshair,
+            },
+        }
+    }
+
+    fn finish(&mut self, action: Action) {
+        if let Some(sel) = self.sel {
+            self.outcome = Outcome::Done(sel, action);
+        }
+    }
+
+    pub fn press(&mut self, p: (f64, f64), time: u32, font: Option<&Font>) {
+        self.pointer = Some(p);
+        match self.hit(p, font) {
+            Hit::Button(i) => self.drag = Drag::Button(i),
+            Hit::Handle(handle) => {
+                self.drag = Drag::Resize { handle, start: p, orig: self.sel.expect("a handle implies a selection") }
+            }
+            Hit::Inside => {
+                if self.last_press.is_some_and(|t| time.wrapping_sub(t) <= DOUBLE_CLICK_MS) {
+                    self.finish(Action::Default);
+                    return;
+                }
+                self.last_press = Some(time);
+                self.drag = Drag::Move { start: p, orig: self.sel.expect("inside implies a selection") };
+            }
+            Hit::Outside => {
+                self.last_press = None;
+                self.sel = None;
+                self.drag = Drag::New { anchor: p };
+            }
+        }
+    }
+
+    pub fn motion(&mut self, p: (f64, f64)) {
+        self.pointer = Some(p);
+        match self.drag {
+            Drag::New { anchor } => {
+                let r = Rect::from_corners(anchor, p);
+                self.sel = (r.w as f64 > CLICK_SLOP || r.h as f64 > CLICK_SLOP).then_some(r);
+            }
+            Drag::Move { start, orig } => {
+                let dx = (p.0 - start.0).round() as i32;
+                let dy = (p.1 - start.1).round() as i32;
+                self.sel = Some(self.keep_on_desktop(Rect::new(orig.x + dx, orig.y + dy, orig.w, orig.h)));
+            }
+            Drag::Resize { handle, start, orig } => {
+                let dx = (p.0 - start.0).round() as i32;
+                let dy = (p.1 - start.1).round() as i32;
+                let (ml, mr, mt, mb) = handle.edges();
+                let mut l = orig.x + if ml { dx } else { 0 };
+                let mut r = orig.right() + if mr { dx } else { 0 };
+                let mut t = orig.y + if mt { dy } else { 0 };
+                let mut b = orig.bottom() + if mb { dy } else { 0 };
+                // dragging an edge past the opposite one flips the selection over
+                if l > r {
+                    std::mem::swap(&mut l, &mut r);
+                }
+                if t > b {
+                    std::mem::swap(&mut t, &mut b);
+                }
+                self.sel = Some(Rect::new(l, t, (r - l).max(1), (b - t).max(1)));
+            }
+            Drag::Button(_) | Drag::None => {}
+        }
+    }
+
+    pub fn release(&mut self, p: (f64, f64), font: Option<&Font>) {
+        self.pointer = Some(p);
+        let drag = std::mem::replace(&mut self.drag, Drag::None);
+        match drag {
+            Drag::New { anchor } => {
+                let r = Rect::from_corners(anchor, p);
+                if r.w as f64 <= CLICK_SLOP && r.h as f64 <= CLICK_SLOP {
+                    // a click: the whole monitor under the pointer
+                    self.sel = self.monitors.iter().find(|m| m.rect.contains(p.0, p.1)).map(|m| m.rect);
+                } else {
+                    self.sel = Some(r);
+                }
+                if self.instant {
+                    self.finish(Action::Default);
+                }
+            }
+            Drag::Button(i) => {
+                if self.hit(p, font) == Hit::Button(i) {
+                    match BUTTONS[i].1 {
+                        Some(action) => self.finish(action),
+                        None => self.outcome = Outcome::Cancelled,
+                    }
+                }
+            }
+            Drag::Move { .. } | Drag::Resize { .. } | Drag::None => {}
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        self.outcome = Outcome::Cancelled;
+    }
+
+    pub fn key(&mut self, key: Key, mods: Mods) {
+        match key {
+            Key::Escape => self.cancel(),
+            Key::Enter => self.finish(Action::Default),
+            Key::Copy => self.finish(Action::Copy),
+            Key::Save => self.finish(Action::Save),
+            Key::Left | Key::Right | Key::Up | Key::Down => {
+                let Some(s) = self.sel else { return };
+                if self.drag != Drag::None {
+                    return;
+                }
+                let step = if mods.ctrl { 10 } else { 1 };
+                let (dx, dy) = match key {
+                    Key::Left => (-step, 0),
+                    Key::Right => (step, 0),
+                    Key::Up => (0, -step),
+                    _ => (0, step),
+                };
+                self.sel = Some(if mods.shift {
+                    // Shift resizes from the bottom-right corner
+                    Rect::new(s.x, s.y, (s.w + dx).max(1), (s.h + dy).max(1))
+                } else {
+                    self.keep_on_desktop(Rect::new(s.x + dx, s.y + dy, s.w, s.h))
+                });
+            }
+        }
+    }
+
+    fn keep_on_desktop(&self, r: Rect) -> Rect {
+        let d = self.desktop;
+        let x = r.x.min(d.right() - r.w).max(d.x);
+        let y = r.y.min(d.bottom() - r.h).max(d.y);
+        Rect::new(x, y, r.w, r.h)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> Editor {
+        // a 1440p monitor with a 1080p one to its right, like DP-1 and DP-2
+        Editor::new(
+            vec![
+                Monitor { rect: Rect::new(0, 0, 2560, 1440), scale: 1.0 },
+                Monitor { rect: Rect::new(2560, 180, 1920, 1080), scale: 1.0 },
+            ],
+            false,
+        )
+    }
+
+    fn drag(e: &mut Editor, from: (f64, f64), to: (f64, f64), time: u32) {
+        e.press(from, time, None);
+        e.motion(to);
+        e.release(to, None);
+    }
+
+    #[test]
+    fn drag_selects_and_waits() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        assert_eq!(e.sel, Some(Rect::new(100, 100, 200, 100)));
+        assert_eq!(e.outcome, Outcome::Pending);
+        e.key(Key::Enter, Mods::default());
+        assert_eq!(e.outcome, Outcome::Done(Rect::new(100, 100, 200, 100), Action::Default));
+    }
+
+    #[test]
+    fn instant_finishes_on_release() {
+        let mut e = editor();
+        e.instant = true;
+        drag(&mut e, (10.0, 10.0), (50.0, 50.0), 0);
+        assert!(matches!(e.outcome, Outcome::Done(_, Action::Default)));
+    }
+
+    #[test]
+    fn click_takes_the_monitor() {
+        let mut e = editor();
+        drag(&mut e, (3000.0, 500.0), (3001.0, 500.0), 0);
+        assert_eq!(e.sel, Some(Rect::new(2560, 180, 1920, 1080)));
+    }
+
+    #[test]
+    fn move_and_resize() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        drag(&mut e, (200.0, 150.0), (250.0, 170.0), 1000); // grab the middle
+        assert_eq!(e.sel, Some(Rect::new(150, 120, 200, 100)));
+        drag(&mut e, (350.0, 220.0), (400.0, 260.0), 2000); // the bottom-right corner
+        assert_eq!(e.sel, Some(Rect::new(150, 120, 250, 140)));
+        drag(&mut e, (150.0, 190.0), (500.0, 190.0), 3000); // left edge past the right one
+        assert_eq!(e.sel, Some(Rect::new(400, 120, 100, 140)));
+    }
+
+    #[test]
+    fn moving_stops_at_the_desktop_edge() {
+        let mut e = editor();
+        drag(&mut e, (10.0, 10.0), (110.0, 110.0), 0);
+        drag(&mut e, (60.0, 60.0), (-500.0, -500.0), 1000);
+        assert_eq!(e.sel, Some(Rect::new(0, 0, 100, 100)));
+    }
+
+    #[test]
+    fn double_click_inside_finishes() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        drag(&mut e, (200.0, 150.0), (200.0, 150.0), 1000);
+        drag(&mut e, (200.0, 150.0), (200.0, 150.0), 1200);
+        assert!(matches!(e.outcome, Outcome::Done(_, Action::Default)));
+    }
+
+    #[test]
+    fn bar_goes_below_then_above_then_inside() {
+        let mut e = editor();
+        e.sel = Some(Rect::new(100, 100, 400, 300));
+        let (bar, _) = e.layout(None).bar.unwrap();
+        assert!(bar.y >= 400.0, "below: {bar:?}");
+
+        e.sel = Some(Rect::new(100, 1200, 400, 230));
+        let (bar, _) = e.layout(None).bar.unwrap();
+        assert!(bar.y + bar.h <= 1200.0, "above: {bar:?}");
+
+        e.sel = Some(Rect::new(0, 0, 2560, 1440));
+        let (bar, _) = e.layout(None).bar.unwrap();
+        assert!(bar.y > 0.0 && bar.y + bar.h < 1440.0, "inside: {bar:?}");
+        assert!(bar.x + bar.w <= 2560.0);
+    }
+
+    #[test]
+    fn label_moves_inside_at_the_top_edge() {
+        let mut e = editor();
+        e.sel = Some(Rect::new(100, 100, 400, 300));
+        let (label, text) = e.layout(None).label.unwrap();
+        assert_eq!(text, "400 × 300");
+        assert!(label.y + label.h <= 100.0);
+
+        e.sel = Some(Rect::new(100, 0, 400, 300));
+        let (label, _) = e.layout(None).label.unwrap();
+        assert!(label.y >= 0.0);
+    }
+
+    #[test]
+    fn buttons_trigger_on_release() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        let (_, buttons) = e.layout(None).bar.unwrap();
+        let save = buttons[1];
+        let p = (save.x + 5.0, save.y + 5.0);
+        e.press(p, 5000, None);
+        assert_eq!(e.outcome, Outcome::Pending);
+        e.release(p, None);
+        assert_eq!(e.outcome, Outcome::Done(Rect::new(100, 100, 200, 100), Action::Save));
+    }
+
+    #[test]
+    fn arrows_nudge_and_shift_resizes() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        e.key(Key::Right, Mods::default());
+        e.key(Key::Down, Mods { ctrl: true, shift: false });
+        assert_eq!(e.sel, Some(Rect::new(101, 110, 200, 100)));
+        e.key(Key::Left, Mods { shift: true, ctrl: false });
+        assert_eq!(e.sel, Some(Rect::new(101, 110, 199, 100)));
+    }
+}
