@@ -24,11 +24,21 @@ them. This binary is now the only `noshot` on `$PATH`.
   - `ui.rs` — the selection editor, pure logic (no Wayland): drag / move /
     resize / handles / keys / double-click, and where the size label and the
     Copy·Save·Search·Text·Cancel bar go. Unit-tested; put interaction changes here first.
-  - `draw.rs` — annotation tools (`P` pen, `A` arrow, `R` rectangle, `M`
-    marker, `B` pixelate; `1`–`5` colours; `Ctrl+Z` / `Ctrl+Shift+Z` undo and
+  - `draw.rs` — annotation tools (`P` pen, `A` arrow, `R` rectangle, `E` ellipse,
+    `V` triangle, `T` text, `M` marker, `B` pixelate; `1`–`5` colours; `Ctrl+Z` / `Ctrl+Shift+Z` undo and
     redo; Esc or the tool's key again leaves the tool). Strokes are in global
     logical coordinates and `draw::render` paints them both on each overlay
     (clipped to the selection) and onto the composed result (`main::annotate`).
+    Shift while dragging a rectangle / ellipse / triangle makes it square / circle /
+    equilateral; applied when the point is recorded (`Stroke::extend_with`, the editor
+    tracks Shift via `Editor::set_mods`), so stored strokes are already constrained.
+    **Text:** a click with the Text tool starts a pending text (`Editor::typing`, shown as
+    `Layout::live` with a caret; `Stroke::text`, 22 px, halo for legibility). While typing
+    wayland asks `editor.typing()` and sends `Key::Char` (from the event's utf8) /
+    `Backspace` instead of tool/colour keys; Shift+Enter = newline, Enter / Esc / a click
+    elsewhere / switching tool / Copy·Save·Search·Text commit it (empty = dropped, no undo
+    step); Ctrl+Z drops the pending text only; arrows do nothing; only the toolbar recolours
+    it. `draw::render` takes the `Font` and the live stroke (only the live text has a caret).
     With a tool active, a drag inside *or outside* the selection draws
     (clipped); handles still resize. Pixelate averages the pixels already on
     the canvas, on a grid anchored at the global origin.
@@ -268,8 +278,8 @@ Done: `region --edit` (SHIFT+Print; starts in drawing mode: the configured
 leaves it and it is not forced back), OCR text action (see `ocr.rs`; the `shot_ocr` bind calls
 `region --ocr` on this binary), reverse image search (see `search.rs`; SUPER+SHIFT+A calls
 `region --search` on this binary), freeze + region editor (move, resize, handles, arrow nudge, size label,
-action bar, held arrows repeat), drawing tools (see `draw.rs`; no text tool
-yet), window snapping (hover highlights the window, a click takes it,
+action bar, held arrows repeat), drawing tools (see `draw.rs`: pen, arrow, rectangle, ellipse,
+triangle, text, marker, pixelate), window snapping (hover highlights the window, a click takes it,
 `region.windows` turns it off), `screen` / `all`, copy / save / save-as, TOML
 config (incl. `[style]` for the overlay's look), notifications with actions. Print, SUPER+Print, CTRL+Print and
 ALT+Print (`region --instant`, in place of the Lua `window --pick`) use this

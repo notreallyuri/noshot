@@ -484,7 +484,8 @@ fn single_instance() -> Result<Option<File>> {
 
 /// Draw the overlay's annotations onto the composed selection, at the scale
 /// the composition came out at.
-fn annotate(image: &mut Image, area: Rect, strokes: &[draw::Stroke]) {
+fn annotate(image: &mut Image, area: Rect, strokes: &[draw::Stroke], style: &config::Style) {
+    let font = paint::Font::load(&style.font, style.font_size);
     let scale = image.width as f64 / area.w.max(1) as f64;
     let (width, height) = (image.width as usize, image.height as usize);
     let mut canvas = paint::Canvas {
@@ -496,9 +497,11 @@ fn annotate(image: &mut Image, area: Rect, strokes: &[draw::Stroke]) {
     draw::render(
         &mut canvas,
         strokes,
+        None,
         (area.x as f64, area.y as f64),
         scale,
         area,
+        font.as_ref(),
     );
 }
 
@@ -565,7 +568,7 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
     .ok_or_else(|| anyhow!("the selection is not on any monitor"))?;
     let mut image = image;
     if let Some((area, strokes)) = annotations {
-        annotate(&mut image, area, &strokes);
+        annotate(&mut image, area, &strokes, &s.style);
     }
 
     // the screen is ours again; everything from here is bookkeeping

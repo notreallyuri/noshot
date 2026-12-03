@@ -323,6 +323,27 @@ impl Canvas<'_> {
 
     /// Draw `s` with its left edge at `x` and baseline at `baseline`.
     pub fn text(&mut self, font: &Font, s: &str, x: f32, baseline: f32, px: f32, c: Color) {
+        let all = (0, 0, self.width, self.height);
+        self.text_clipped(font, s, x, baseline, px, c, all);
+    }
+
+    /// Like `text`, but nothing outside `clip` is touched.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_clipped(
+        &mut self,
+        font: &Font,
+        s: &str,
+        x: f32,
+        baseline: f32,
+        px: f32,
+        c: Color,
+        clip: Clip,
+    ) {
+        let (cx1, cy1) = (
+            clip.2.min(self.width) as i64,
+            clip.3.min(self.height) as i64,
+        );
+        let (cx0, cy0) = (clip.0 as i64, clip.1 as i64);
         let mut pen = x;
         for ch in s.chars() {
             let (m, bitmap) = font.inner.rasterize(ch, px);
@@ -330,12 +351,12 @@ impl Canvas<'_> {
             let gy = (baseline - (m.height as i32 + m.ymin) as f32).round() as i64;
             for row in 0..m.height {
                 let y = gy + row as i64;
-                if y < 0 || y >= self.height as i64 {
+                if y < cy0 || y >= cy1 {
                     continue;
                 }
                 for col in 0..m.width {
                     let x = gx + col as i64;
-                    if x < 0 || x >= self.width as i64 {
+                    if x < cx0 || x >= cx1 {
                         continue;
                     }
                     let cov = bitmap[row * m.width + col] as f32 / 255.0;
@@ -371,6 +392,13 @@ impl Font {
         s.chars()
             .map(|c| self.inner.metrics(c, px).advance_width)
             .sum()
+    }
+
+    /// Distance from the top of a line to its baseline at `px`.
+    pub fn ascent(&self, px: f32) -> f32 {
+        self.inner
+            .horizontal_line_metrics(px)
+            .map_or(px * 0.8, |m| m.ascent)
     }
 
     /// Height of capital letters (and digits): what "vertically centred"

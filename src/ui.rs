@@ -167,12 +167,18 @@ pub enum Key {
     Color(usize),
     Undo,
     Redo,
+    /// A typed character; only sent while `Editor::typing`.
+    Char(char),
+    Backspace,
 }
 
 impl Key {
-    /// Only nudging repeats while held; Enter, Escape, Copy and Save must not.
+    /// Nudging and typing repeat while held; Enter, Escape, Copy and Save must not.
     pub fn repeats(self) -> bool {
-        matches!(self, Key::Left | Key::Right | Key::Up | Key::Down)
+        matches!(
+            self,
+            Key::Left | Key::Right | Key::Up | Key::Down | Key::Char(_) | Key::Backspace
+        )
     }
 }
 
@@ -230,10 +236,13 @@ pub enum Item {
 
 impl Item {
     /// The toolbar, left to right; `None` is a gap between groups.
-    const ROW: [Option<Item>; 14] = [
+    const ROW: [Option<Item>; 17] = [
         Some(Item::Tool(Tool::Pen)),
         Some(Item::Tool(Tool::Arrow)),
         Some(Item::Tool(Tool::Rect)),
+        Some(Item::Tool(Tool::Ellipse)),
+        Some(Item::Tool(Tool::Triangle)),
+        Some(Item::Tool(Tool::Text)),
         Some(Item::Tool(Tool::Marker)),
         Some(Item::Tool(Tool::Pixelate)),
         None,
@@ -386,6 +395,10 @@ pub struct Editor {
     /// undone strokes, for redo; cleared by drawing something new
     undone: Vec<Stroke>,
     live: Option<Stroke>,
+    /// the text being typed (Text tool); `Some` means the keyboard is text input
+    typing: Option<Stroke>,
+    /// Shift is held: boxes being drawn snap to squares
+    shift: bool,
     pub outcome: Outcome,
 }
 
@@ -424,6 +437,8 @@ impl Editor {
             strokes: Rc::new(Vec::new()),
             undone: Vec::new(),
             live: None,
+            typing: None,
+            shift: false,
             outcome: Outcome::Pending,
         }
     }
@@ -692,7 +707,7 @@ impl Editor {
             pressed,
             tools,
             strokes: self.strokes.clone(),
-            live: self.live.clone(),
+            live: self.typing.clone().or_else(|| self.live.clone()),
         }
     }
 
@@ -772,14 +787,48 @@ impl Editor {
     }
 
     fn finish(&mut self, action: Action) {
+        self.commit_text();
         if let Some(sel) = self.sel {
             self.outcome = Outcome::Done(sel, action);
         }
     }
 
+    /// Whether typed characters are text rather than shortcuts.
+    pub fn typing(&self) -> bool {
+        self.typing.is_some()
+    }
+
+    /// Keep the text being typed (an empty one is dropped, and is no undo step).
+    fn commit_text(&mut self) {
+        if let Some(t) = self.typing.take()
+            && t.is_meaningful()
+        {
+            Rc::make_mut(&mut self.strokes).push(t);
+            self.undone.clear();
+        }
+    }
+
+    /// The modifiers changed: Shift snaps boxes being drawn to squares.
+    pub fn set_mods(&mut self, mods: Mods) {
+        if self.shift == mods.shift {
+            return;
+        }
+        self.shift = mods.shift;
+        if let (Drag::Draw, Some(p)) = (self.drag, self.pointer)
+            && let Some(stroke) = &mut self.live
+        {
+            stroke.extend_with(p, self.shift);
+        }
+    }
+
     pub fn press(&mut self, p: (f64, f64), time: u32, font: Option<&Font>) {
         self.pointer = Some(p);
-        match self.hit(p, font) {
+        let hit = self.hit(p, font);
+        // the toolbar may recolour the text; anything else ends it
+        if !matches!(hit, Hit::Item(_)) {
+            self.commit_text();
+        }
+        match hit {
             Hit::Button(i) => self.drag = Drag::Button(i),
             Hit::Item(i) => self.drag = Drag::Item(i),
             Hit::Handle(handle) => {
@@ -792,6 +841,11 @@ impl Editor {
             // with a tool active a press inside draws, and so does one outside
             // (the stroke is simply clipped to the selection); a new selection
             // needs Escape first
+            // a click with the Text tool starts a text there
+            Hit::Inside | Hit::Outside if self.tool == Some(Tool::Text) => {
+                self.last_press = None;
+                self.typing = Some(Stroke::new(Tool::Text, self.color, p));
+            }
             Hit::Inside | Hit::Outside if self.tool.is_some() => {
                 self.last_press = None;
                 self.live = self.tool.map(|t| Stroke::new(t, self.color, p));
@@ -855,7 +909,7 @@ impl Editor {
             }
             Drag::Draw => {
                 if let Some(stroke) = &mut self.live {
-                    stroke.extend(p);
+                    stroke.extend_with(p, self.shift);
                 }
             }
             Drag::Button(_) | Drag::Item(_) | Drag::None => {}
@@ -907,7 +961,7 @@ impl Editor {
             }
             Drag::Draw => {
                 if let Some(mut stroke) = self.live.take() {
-                    stroke.extend(p);
+                    stroke.extend_with(p, self.shift);
                     if stroke.is_meaningful() {
                         Rc::make_mut(&mut self.strokes).push(stroke);
                         self.undone.clear();
@@ -940,11 +994,38 @@ impl Editor {
                     | Key::Save
                     | Key::Search
                     | Key::Text
+                    | Key::Char(_)
+                    | Key::Backspace
             )
         {
             return;
         }
+        // while typing, only these keys are not text
+        if self.typing.is_some() {
+            match key {
+                Key::Char(c) => self.typing.as_mut().unwrap().text.push(c),
+                Key::Backspace => {
+                    self.typing.as_mut().unwrap().text.pop();
+                }
+                // Shift+Enter is a new line, Enter and Escape keep the text
+                Key::Enter if mods.shift => self.typing.as_mut().unwrap().text.push('\n'),
+                Key::Enter | Key::Escape => self.commit_text(),
+                // Ctrl+Z drops the text being typed; nothing else is undone
+                Key::Undo => self.typing = None,
+                Key::Color(i) if i < draw::PALETTE.len() => {
+                    self.color = i;
+                    self.typing.as_mut().unwrap().color = i;
+                }
+                Key::Tool(_) | Key::Copy | Key::Save | Key::Search | Key::Text => {
+                    self.commit_text();
+                    self.key(key, mods);
+                }
+                _ => {}
+            }
+            return;
+        }
         match key {
+            Key::Char(_) | Key::Backspace => {}
             Key::Escape => {
                 if self.drag == Drag::Draw {
                     self.drag = Drag::None;
@@ -1742,5 +1823,180 @@ mod tests {
         let mut e = editor();
         drag(&mut e, (0.0, 0.0), (20.0, 20.0), 0);
         assert_on_monitor_clear_of_bar(&e, Rect::new(0, 0, 2560, 1440));
+    }
+
+    fn typing_editor() -> Editor {
+        let mut e = selected();
+        e.key(Key::Tool(Tool::Text), no_mods());
+        e.press((450.0, 450.0), 0, None);
+        e.release((450.0, 450.0), None);
+        e
+    }
+
+    fn type_str(e: &mut Editor, t: &str) {
+        for c in t.chars() {
+            e.key(Key::Char(c), no_mods());
+        }
+    }
+
+    #[test]
+    fn toolbar_has_every_tool_in_order() {
+        let tools: Vec<_> = Item::ROW
+            .iter()
+            .filter_map(|i| match i {
+                Some(Item::Tool(t)) => Some(*t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tools,
+            [
+                Tool::Pen,
+                Tool::Arrow,
+                Tool::Rect,
+                Tool::Ellipse,
+                Tool::Triangle,
+                Tool::Text,
+                Tool::Marker,
+                Tool::Pixelate
+            ]
+        );
+        let tb = selected().layout(None).tools.unwrap();
+        assert_eq!(tb.items.len(), 15);
+    }
+
+    #[test]
+    fn shift_while_dragging_makes_a_square() {
+        let mut e = selected();
+        e.key(Key::Tool(Tool::Ellipse), no_mods());
+        e.press((450.0, 450.0), 0, None);
+        e.set_mods(Mods {
+            shift: true,
+            ctrl: false,
+        });
+        e.motion((550.0, 480.0));
+        assert_eq!(e.live.as_ref().unwrap().points[1], (550.0, 550.0));
+        // letting go of Shift restores the free box without moving the pointer
+        e.set_mods(no_mods());
+        assert_eq!(e.live.as_ref().unwrap().points[1], (550.0, 480.0));
+        e.set_mods(Mods {
+            shift: true,
+            ctrl: false,
+        });
+        e.release((430.0, 520.0), None);
+        assert_eq!(e.strokes[0].points, vec![(450.0, 450.0), (380.0, 520.0)]);
+    }
+
+    #[test]
+    fn a_click_with_the_text_tool_starts_typing() {
+        let mut e = typing_editor();
+        assert!(e.typing());
+        assert_eq!(e.layout(None).live.unwrap().points[0], (450.0, 450.0));
+        type_str(&mut e, "Hi");
+        e.key(Key::Backspace, no_mods());
+        type_str(&mut e, "ey");
+        e.key(
+            Key::Enter,
+            Mods {
+                shift: true,
+                ctrl: false,
+            },
+        );
+        type_str(&mut e, "t1");
+        assert_eq!(e.typing.as_ref().unwrap().text, "Hey\nt1");
+        assert!(e.strokes.is_empty());
+        // Enter keeps the text and does not finish the screenshot
+        e.key(Key::Enter, no_mods());
+        assert!(!e.typing() && e.outcome == Outcome::Pending);
+        assert_eq!(e.strokes.len(), 1);
+        assert_eq!(e.strokes[0].text, "Hey\nt1");
+        assert_eq!(e.tool, Some(Tool::Text));
+    }
+
+    #[test]
+    fn shortcuts_are_text_while_typing_and_escape_commits_then_leaves() {
+        let mut e = typing_editor();
+        // the editor says it is typing, so the front end sends characters
+        type_str(&mut e, "pa5");
+        e.key(Key::Left, no_mods());
+        assert_eq!(e.sel, Some(Rect::new(400, 400, 500, 300)), "no nudge");
+        assert_eq!((e.color, e.tool), (0, Some(Tool::Text)));
+        e.key(Key::Escape, no_mods());
+        assert_eq!(e.strokes.len(), 1);
+        assert_eq!(e.tool, Some(Tool::Text));
+        e.key(Key::Escape, no_mods());
+        assert_eq!((e.tool, e.outcome), (None, Outcome::Pending));
+    }
+
+    #[test]
+    fn empty_text_is_dropped_and_clicking_elsewhere_commits() {
+        let mut e = typing_editor();
+        e.key(Key::Enter, no_mods());
+        assert!(e.strokes.is_empty() && !e.typing());
+        e.press((450.0, 450.0), 0, None);
+        e.release((450.0, 450.0), None);
+        type_str(&mut e, "one");
+        // another click, outside the selection too
+        e.press((100.0, 100.0), 0, None);
+        e.release((100.0, 100.0), None);
+        assert_eq!(e.strokes.len(), 1);
+        assert!(e.typing());
+        assert_eq!(e.sel, Some(Rect::new(400, 400, 500, 300)));
+        e.key(Key::Enter, no_mods());
+        assert_eq!(e.strokes.len(), 1, "the second one stayed empty");
+        // a text is one undo step
+        e.key(Key::Undo, no_mods());
+        assert!(e.strokes.is_empty());
+    }
+
+    #[test]
+    fn ctrl_z_while_typing_drops_the_pending_text_only() {
+        let mut e = selected();
+        e.key(Key::Tool(Tool::Rect), no_mods());
+        drag(&mut e, (450.0, 450.0), (600.0, 600.0), 1000);
+        e.key(Key::Tool(Tool::Text), no_mods());
+        e.press((450.0, 650.0), 0, None);
+        e.release((450.0, 650.0), None);
+        type_str(&mut e, "abc");
+        e.key(Key::Undo, no_mods());
+        assert!(!e.typing());
+        assert_eq!(e.strokes.len(), 1, "the rectangle is still there");
+        assert!(e.undone.is_empty());
+    }
+
+    #[test]
+    fn copy_and_tool_switch_commit_the_pending_text() {
+        let mut e = typing_editor();
+        type_str(&mut e, "hello");
+        e.key(Key::Copy, no_mods());
+        assert_eq!(
+            e.outcome,
+            Outcome::Done(Rect::new(400, 400, 500, 300), Action::Copy)
+        );
+        assert_eq!(e.strokes().len(), 1);
+        assert_eq!(e.strokes()[0].text, "hello");
+
+        let mut e = typing_editor();
+        type_str(&mut e, "x");
+        e.key(Key::Tool(Tool::Pen), no_mods());
+        assert!(!e.typing());
+        assert_eq!((e.strokes.len(), e.tool), (1, Some(Tool::Pen)));
+    }
+
+    #[test]
+    fn toolbar_colour_recolours_the_pending_text() {
+        let mut e = typing_editor();
+        type_str(&mut e, "x");
+        click(&mut e, Item::Color(3), 1000);
+        assert!(e.typing(), "the toolbar click does not end the text");
+        assert_eq!(e.typing.as_ref().unwrap().color, 3);
+        e.key(Key::Enter, no_mods());
+        assert_eq!(e.strokes[0].color, 3);
+    }
+
+    #[test]
+    fn typing_keys_repeat() {
+        assert!(Key::Char('a').repeats() && Key::Backspace.repeats());
+        assert!(!Key::Enter.repeats());
     }
 }

@@ -478,8 +478,31 @@ impl App {
         }
     }
 
-    fn key_for(&self, keysym: Keysym) -> Option<Key> {
+    /// While a text is being typed, printable keys are characters and only
+    /// Enter, Escape, Backspace and Ctrl combos keep their meaning.
+    fn key_for(&self, event: &KeyEvent) -> Option<Key> {
+        let typing = self.editor.as_ref().is_some_and(|e| e.typing());
+        if typing
+            && !self.mods.ctrl
+            && let Some(c) = event
+                .utf8
+                .as_deref()
+                .and_then(|t| t.chars().next())
+                .filter(|c| !c.is_control())
+        {
+            return Some(Key::Char(c));
+        }
+        let keysym = event.keysym;
+        if typing && !self.mods.ctrl && keysym == Keysym::BackSpace {
+            return Some(Key::Backspace);
+        }
         Some(match keysym {
+            _ if typing
+                && !self.mods.ctrl
+                && !matches!(keysym, Keysym::Escape | Keysym::Return | Keysym::KP_Enter) =>
+            {
+                return None; // arrows, F-keys, ...: nothing while typing
+            }
             Keysym::Escape => Key::Escape,
             Keysym::Return | Keysym::KP_Enter => Key::Enter,
             Keysym::Left => Key::Left,
@@ -498,6 +521,9 @@ impl App {
                 }
             }
             Keysym::y | Keysym::Y if self.mods.ctrl => Key::Redo,
+            Keysym::e | Keysym::E if !self.mods.ctrl => Key::Tool(Tool::Ellipse),
+            Keysym::v | Keysym::V if !self.mods.ctrl => Key::Tool(Tool::Triangle),
+            Keysym::t | Keysym::T if !self.mods.ctrl => Key::Tool(Tool::Text),
             Keysym::p | Keysym::P if !self.mods.ctrl => Key::Tool(Tool::Pen),
             Keysym::a | Keysym::A if !self.mods.ctrl => Key::Tool(Tool::Arrow),
             Keysym::r | Keysym::R if !self.mods.ctrl => Key::Tool(Tool::Rect),
@@ -515,7 +541,7 @@ impl App {
     /// A held key fired again (from SCTK's repeat timer). Uses the modifiers
     /// as they are now, so letting go of Shift mid-hold switches to moving.
     fn repeat(&mut self, event: KeyEvent) {
-        let Some(key) = self.key_for(event.keysym) else {
+        let Some(key) = self.key_for(&event) else {
             return;
         };
         if let Some(e) = &mut self.editor {
@@ -626,10 +652,12 @@ fn paint_layout(
         // anyway), under the border so pixelate can't smear it
         draw::render(
             canvas,
-            layout.strokes.iter().chain(layout.live.as_ref()),
+            layout.strokes.iter(),
+            layout.live.as_ref(),
             (ox, oy),
             scale,
             part,
+            font,
         );
 
         // a border just inside each edge of the selection that lies on this
@@ -877,6 +905,23 @@ fn paint_icon(
                 at(-7.0, -5.0),
             ];
             canvas.polyline(&ring, line, ink, all);
+        }
+        Item::Tool(Tool::Ellipse) => {
+            let ring: Vec<_> = (0..=28)
+                .map(|i| {
+                    let t = std::f32::consts::TAU * i as f32 / 28.0;
+                    at(7.5 * t.cos(), 5.5 * t.sin())
+                })
+                .collect();
+            canvas.polyline(&ring, line, ink, all);
+        }
+        Item::Tool(Tool::Triangle) => {
+            let ring = [at(0.0, -6.5), at(7.5, 5.5), at(-7.5, 5.5), at(0.0, -6.5)];
+            canvas.polyline(&ring, line, ink, all);
+        }
+        Item::Tool(Tool::Text) => {
+            canvas.polyline(&[at(-6.0, -6.0), at(6.0, -6.0)], line * 1.2, ink, all);
+            canvas.polyline(&[at(0.0, -6.0), at(0.0, 6.5)], line * 1.2, ink, all);
         }
         Item::Tool(Tool::Marker) => {
             let c = draw::PALETTE[draw::DEFAULT_COLOR + 1]; // yellow, like a highlighter
@@ -1270,7 +1315,7 @@ impl KeyboardHandler for App {
         _: u32,
         event: KeyEvent,
     ) {
-        let Some(key) = self.key_for(event.keysym) else {
+        let Some(key) = self.key_for(&event) else {
             return;
         };
         if let Some(e) = &mut self.editor {
@@ -1302,7 +1347,7 @@ impl KeyboardHandler for App {
     fn update_modifiers(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
         modifiers: Modifiers,
@@ -1313,6 +1358,10 @@ impl KeyboardHandler for App {
             shift: modifiers.shift,
             ctrl: modifiers.ctrl,
         };
+        if let Some(e) = &mut self.editor {
+            e.set_mods(self.mods);
+            self.editor_changed(qh);
+        }
     }
 }
 
@@ -1410,9 +1459,19 @@ mod preview {
         {
             *d = [s[2], s[1], s[0], 255];
         }
+        // NOSHOT_PREVIEW_SCALE=2: the capture is a HiDPI monitor
+        let pscale: f64 = std::env::var("NOSHOT_PREVIEW_SCALE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1.0);
         let shot = Shot {
             name: "test".into(),
-            logical: Rect::new(0, 0, info.width as i32, info.height as i32),
+            logical: Rect::new(
+                0,
+                0,
+                (info.width as f64 / pscale) as i32,
+                (info.height as f64 / pscale) as i32,
+            ),
             image,
         };
 
@@ -1428,7 +1487,7 @@ mod preview {
         let font = Font::load(&style.font, style.font_size);
         let monitors = vec![ui::Monitor {
             rect: shot.logical,
-            scale: 1.0,
+            scale: pscale,
         }];
         // NOSHOT_PREVIEW_HOVER=x,y: no selection, the pointer over a live
         // Hyprland window instead (x,y are global; the capture sits at 0,0)
@@ -1506,13 +1565,42 @@ mod preview {
                     0,
                     &[(800.0, 500.0), (1060.0, 690.0)],
                 );
-                editor.key(Key::Tool(Tool::Arrow), m);
+                stroke(
+                    &mut editor,
+                    Tool::Ellipse,
+                    1,
+                    &[(430.0, 560.0), (560.0, 640.0)],
+                );
+                stroke(
+                    &mut editor,
+                    Tool::Triangle,
+                    2,
+                    &[(600.0, 560.0), (700.0, 690.0)],
+                );
+                // a two-line text, still being typed (caret)
+                editor.key(Key::Tool(Tool::Text), m);
+                editor.key(Key::Color(4), m);
+                editor.press((430.0, 420.0), 0, font.as_ref());
+                editor.release((430.0, 420.0), font.as_ref());
+                for c in "Hello, noshot".chars() {
+                    editor.key(Key::Char(c), m);
+                }
+                editor.key(
+                    Key::Enter,
+                    Mods {
+                        shift: true,
+                        ctrl: false,
+                    },
+                );
+                for c in "second line 123".chars() {
+                    editor.key(Key::Char(c), m);
+                }
                 editor.key(Key::Color(4), m);
             }
             let layout = editor.layout(font.as_ref());
             if std::env::var("NOSHOT_PREVIEW_DRAW").is_ok() {
                 // hover a toolbar button so its tooltip shows (the 4th: marker)
-                let (r, _) = layout.tools.as_ref().unwrap().items[3];
+                let (r, _) = layout.tools.as_ref().unwrap().items[5];
                 editor.motion((r.x + r.w / 2.0, r.y + r.h / 2.0));
             } else {
                 let (_, buttons) = layout.bar.clone().unwrap();

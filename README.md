@@ -12,7 +12,7 @@ time after you select.
 
 - Region editor: drag, move, resize with handles, nudge with the arrow keys,
   and click a window to snap to it.
-- Annotations: pen, arrow, rectangle, marker and pixelate, in five colours,
+- Annotations: pen, arrow, rectangle, ellipse, triangle, text, marker and pixelate, in five colours,
   with undo and redo. A clickable toolbar shows the shortcuts.
 - Copy to the clipboard, save to a file, or save with a file dialog.
 - OCR: read the text in a region and copy it (PaddleOCR models, run locally;

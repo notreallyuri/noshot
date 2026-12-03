@@ -97,6 +97,9 @@ pub enum EditTool {
     Pen,
     Arrow,
     Rect,
+    Ellipse,
+    Triangle,
+    Text,
     Marker,
     Pixelate,
 }
@@ -108,6 +111,9 @@ impl EditTool {
             EditTool::Pen => Tool::Pen,
             EditTool::Arrow => Tool::Arrow,
             EditTool::Rect => Tool::Rect,
+            EditTool::Ellipse => Tool::Ellipse,
+            EditTool::Triangle => Tool::Triangle,
+            EditTool::Text => Tool::Text,
             EditTool::Marker => Tool::Marker,
             EditTool::Pixelate => Tool::Pixelate,
         }
