@@ -73,11 +73,38 @@ pub struct Region {
     pub instant: bool,
     /// Highlight the window under the pointer; a click takes it.
     pub windows: bool,
+    /// Tool that `region --edit` starts with.
+    pub edit_tool: EditTool,
+    /// Always start `region` in drawing mode, as with --edit.
+    pub edit: bool,
 }
 
 impl Default for Region {
     fn default() -> Self {
-        Self { instant: false, windows: true }
+        Self { instant: false, windows: true, edit_tool: EditTool::Pen, edit: false }
+    }
+}
+
+#[derive(Debug, Deserialize, PartialEq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum EditTool {
+    Pen,
+    Arrow,
+    Rect,
+    Marker,
+    Pixelate,
+}
+
+impl EditTool {
+    pub fn tool(self) -> crate::draw::Tool {
+        use crate::draw::Tool;
+        match self {
+            EditTool::Pen => Tool::Pen,
+            EditTool::Arrow => Tool::Arrow,
+            EditTool::Rect => Tool::Rect,
+            EditTool::Marker => Tool::Marker,
+            EditTool::Pixelate => Tool::Pixelate,
+        }
     }
 }
 

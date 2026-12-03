@@ -61,6 +61,11 @@ struct Cli {
     #[arg(long)]
     instant: bool,
 
+    /// `region`: start in drawing mode; the configured edit tool is picked up
+    /// as soon as the first selection is made.
+    #[arg(long, conflicts_with = "instant")]
+    edit: bool,
+
     /// Make reverse image search the default action: upload the capture to a
     /// public image host and open Google Lens on it (nothing is saved).
     #[arg(long)]
@@ -115,6 +120,7 @@ struct Settings {
     name_format: String,
     cursor: bool,
     instant: bool,
+    edit: Option<draw::Tool>,
     windows: bool,
     notify_save: bool,
     notify_copy: bool,
@@ -137,7 +143,9 @@ impl Settings {
             dir: cli.dir.clone().unwrap_or_else(|| config::expand(&cfg.save.dir)),
             name_format: cli.name_format.clone().unwrap_or(cfg.save.name_format),
             cursor: cli.cursor || cfg.capture.cursor,
-            instant: cli.instant || cfg.region.instant,
+            // --edit wins over `instant` in the config: there is no editing step to draw in otherwise
+            instant: !cli.edit && (cli.instant || cfg.region.instant),
+            edit: (cli.edit || cfg.region.edit).then(|| cfg.region.edit_tool.tool()),
             windows: cfg.region.windows,
             notify_save: !cli.no_notify && (cli.notify || cfg.notify.on_save),
             notify_copy: !cli.no_notify && (cli.notify || cfg.notify.on_copy),
@@ -184,6 +192,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if cli.edit && !matches!(cli.mode, Mode::Region) {
+        eprintln!("noshot: --edit only works with `region`");
+        return ExitCode::FAILURE;
+    }
     let settings = Settings::new(&cli, cfg);
 
     match run(&cli, &settings) {
@@ -254,7 +266,7 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
             } else {
                 Vec::new()
             };
-            let Some((area, chosen, strokes)) = session.select(windows, s.instant, &s.style)? else { return Ok(false) };
+            let Some((area, chosen, strokes)) = session.select(windows, s.instant, s.edit, &s.style)? else { return Ok(false) };
             action = chosen;
             annotations = Some((area, strokes));
             compose(session.shots(), area)

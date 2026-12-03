@@ -272,7 +272,7 @@ impl Session {
     /// with it. `None` when they cancel. With `instant`, letting go of the
     /// first drag finishes straight away. `windows` (topmost first) are what a
     /// click snaps to.
-    pub fn select(&mut self, windows: Vec<Rect>, instant: bool, style: &Style) -> Result<Option<(Rect, Action, Vec<Stroke>)>> {
+    pub fn select(&mut self, windows: Vec<Rect>, instant: bool, edit: Option<Tool>, style: &Style) -> Result<Option<(Rect, Action, Vec<Stroke>)>> {
         let qh = self.app.qh.clone();
         let app = &mut self.app;
         app.font = Font::load(&style.font, style.font_size);
@@ -281,7 +281,7 @@ impl Session {
             app.shots.iter().map(|s| ui::Monitor { rect: s.logical, scale: s.scale() }).collect(),
             windows,
             instant,
-        ));
+        ).with_start_tool(edit));
         let layer_shell = app.layer_shell.as_ref().ok_or_else(|| anyhow!("the compositor has no layer-shell"))?;
 
         let outputs: Vec<_> = app.output_state.outputs().collect();

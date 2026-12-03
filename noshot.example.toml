@@ -23,6 +23,9 @@ errors = true
 instant = false   # capture as soon as the drag ends, no editing step
 windows = true    # highlight the window under the pointer; a click takes it
                   # (with no window there, a click takes the whole monitor)
+edit_tool = "pen" # tool that `region --edit` starts with:
+                  # pen, arrow, rect, marker or pixelate
+edit = false      # always start `region` in drawing mode, as with --edit
 
 [capture]
 cursor = false    # include the mouse pointer

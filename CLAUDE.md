@@ -128,7 +128,9 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
 
 ## State and roadmap
 
-Done: OCR text action (see `ocr.rs`; the `shot_ocr` bind calls
+Done: `region --edit` (SHIFT+Print; starts in drawing mode: the configured
+`region.edit_tool` activates once, when the first selection is made; Escape
+leaves it and it is not forced back), OCR text action (see `ocr.rs`; the `shot_ocr` bind calls
 `region --ocr` on this binary), reverse image search (see `search.rs`; SUPER+SHIFT+A calls
 `region --search` on this binary), freeze + region editor (move, resize, handles, arrow nudge, size label,
 action bar, held arrows repeat), drawing tools (see `draw.rs`; no text tool
@@ -138,11 +140,11 @@ config (incl. `[style]` for the overlay's look), notifications with actions. Pri
 ALT+Print (`region --instant`, in place of the Lua `window --pick`) use this
 binary.
 
-Still on the old Lua script: edit (satty), recording, replay.
+Still on the old Lua script: recording, replay.
 
 Next, in order:
-1. Move SHIFT+Print (`region --edit`, satty) onto the built-in drawing tools;
-   then retire the Lua screenshot code.
+1. Retire the Lua screenshot code (everything but recording/replay now runs
+   on this binary).
 2. Recording, built into noshot. Decided: no gpu-screen-recorder(-ui) or
    other external recorder — the app should be complete by itself. Pick the
    capture/encode approach before porting anything from the Lua script.

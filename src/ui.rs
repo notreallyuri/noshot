@@ -323,6 +323,8 @@ pub struct Editor {
     instant: bool,
     /// the active drawing tool; only ever set while there is a selection
     tool: Option<Tool>,
+    /// activated once, when the first selection is made (`region --edit`)
+    start_tool: Option<Tool>,
     /// index into `draw::PALETTE`
     color: usize,
     strokes: Rc<Vec<Stroke>>,
@@ -354,12 +356,21 @@ impl Editor {
             last_press: None,
             instant,
             tool: None,
+            start_tool: None,
             color: draw::DEFAULT_COLOR,
             strokes: Rc::new(Vec::new()),
             undone: Vec::new(),
             live: None,
             outcome: Outcome::Pending,
         }
+    }
+
+    /// Start in drawing mode: `tool` is activated as soon as the first
+    /// selection exists. Leaving the tool (Escape) and selecting again does
+    /// not bring it back.
+    pub fn with_start_tool(mut self, tool: Option<Tool>) -> Self {
+        self.start_tool = tool;
+        self
     }
 
     /// The monitor containing the point, or else the nearest one.
@@ -703,6 +714,9 @@ impl Editor {
                         .or_else(|| self.monitors.iter().find(|m| m.rect.contains(anchor.0, anchor.1)).map(|m| m.rect));
                 } else {
                     self.sel = Some(r);
+                }
+                if self.sel.is_some() && self.tool.is_none() {
+                    self.tool = self.start_tool.take();
                 }
                 if self.instant {
                     self.finish(Action::Default);
@@ -1085,6 +1099,48 @@ mod tests {
         assert_eq!((e.tool, e.outcome), (None, Outcome::Pending));
         e.key(Key::Escape, no_mods());
         assert_eq!(e.outcome, Outcome::Cancelled);
+    }
+
+    #[test]
+    fn start_tool_activates_after_the_first_selection_only() {
+        let mut e = editor().with_start_tool(Some(Tool::Pen));
+        e.press((100.0, 100.0), 0, None);
+        assert_eq!(e.tool, None);
+        e.motion((300.0, 200.0));
+        assert_eq!(e.tool, None);
+        e.release((300.0, 200.0), None);
+        assert_eq!((e.tool, e.sel), (Some(Tool::Pen), Some(Rect::new(100, 100, 200, 100))));
+        // the next drag draws
+        drag(&mut e, (150.0, 120.0), (250.0, 180.0), 1000);
+        assert_eq!(e.strokes.len(), 1);
+        assert_eq!(e.sel, Some(Rect::new(100, 100, 200, 100)));
+        // Escape leaves the tool, and a new selection does not bring it back
+        e.key(Key::Escape, no_mods());
+        assert_eq!((e.tool, e.outcome), (None, Outcome::Pending));
+        drag(&mut e, (500.0, 500.0), (700.0, 650.0), 2000);
+        assert_eq!((e.tool, e.sel), (None, Some(Rect::new(500, 500, 200, 150))));
+        assert_eq!(e.strokes.len(), 1);
+        e.key(Key::Escape, no_mods());
+        assert_eq!(e.outcome, Outcome::Cancelled);
+    }
+
+    #[test]
+    fn start_tool_activates_on_a_click_selection() {
+        let mut e = editor().with_start_tool(Some(Tool::Arrow));
+        drag(&mut e, (3000.0, 500.0), (3001.0, 500.0), 0);
+        assert_eq!((e.tool, e.sel), (Some(Tool::Arrow), Some(Rect::new(2560, 180, 1920, 1080))));
+        // a click on a window
+        let mut e = editor().with_start_tool(Some(Tool::Rect));
+        e.windows = vec![Rect::new(100, 100, 400, 300)];
+        drag(&mut e, (200.0, 200.0), (200.0, 200.0), 0);
+        assert_eq!((e.tool, e.sel), (Some(Tool::Rect), Some(Rect::new(100, 100, 400, 300))));
+    }
+
+    #[test]
+    fn no_start_tool_means_no_tool() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        assert_eq!(e.tool, None);
     }
 
     #[test]
