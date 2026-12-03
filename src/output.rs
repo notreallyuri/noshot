@@ -28,16 +28,22 @@ fn stamp(name_format: &str) -> String {
     now.format(FALLBACK_FORMAT).to_string()
 }
 
-/// Write `png` into `dir` under a timestamped name that isn't taken yet.
-pub fn save(png: &[u8], dir: &Path, name_format: &str) -> Result<PathBuf> {
+/// `dir/<name_format>.<ext>`, with a number added if that name is taken. Creates `dir`.
+pub fn unique_path(dir: &Path, name_format: &str, ext: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let stamp = stamp(name_format);
-    let mut path = dir.join(format!("{stamp}.png"));
+    let mut path = dir.join(format!("{stamp}.{ext}"));
     let mut n = 1;
     while path.exists() {
-        path = dir.join(format!("{stamp}-{n}.png"));
+        path = dir.join(format!("{stamp}-{n}.{ext}"));
         n += 1;
     }
+    Ok(path)
+}
+
+/// Write `png` into `dir` under a timestamped name that isn't taken yet.
+pub fn save(png: &[u8], dir: &Path, name_format: &str) -> Result<PathBuf> {
+    let path = unique_path(dir, name_format, "png")?;
     std::fs::write(&path, png).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
 }
@@ -150,14 +156,14 @@ pub fn run_notify_saved(summary: &str, path: &Path) -> Result<()> {
         std::process::exit(0);
     });
     let mut n = notify_rust::Notification::new();
-    n.appname("noshot")
-        .summary(summary)
-        .body(&shorten(path))
-        .icon(file)
-        .image_path(file)
-        .action("open", "Open")
-        .action("folder", "Show in folder")
-        .action("delete", "Delete");
+    n.appname("noshot").summary(summary).body(&shorten(path));
+    // a picture is its own icon; anything else (a recording) gets a generic one
+    if is_image(path) {
+        n.icon(file).image_path(file);
+    } else {
+        n.icon("video-x-generic");
+    }
+    n.action("open", "Open").action("folder", "Show in folder").action("delete", "Delete");
     let handle = n.show().context("showing the notification")?;
     handle.wait_for_action(|action| match action {
         "open" => detach(Command::new("xdg-open").arg(path)),
@@ -170,6 +176,11 @@ pub fn run_notify_saved(summary: &str, path: &Path) -> Result<()> {
         _ => {}
     });
     Ok(())
+}
+
+fn is_image(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
 }
 
 /// Start a program and let it run on without us.
@@ -216,8 +227,12 @@ pub fn notify(summary: &str, body: &str, image: Option<&Path>) {
 }
 
 pub fn notify_error(body: &str) {
+    notify_error_as("Screenshot failed", body);
+}
+
+pub fn notify_error_as(summary: &str, body: &str) {
     let mut n = notify_rust::Notification::new();
-    n.appname("noshot").summary("Screenshot failed").body(body).urgency(notify_rust::Urgency::Critical);
+    n.appname("noshot").summary(summary).body(body).urgency(notify_rust::Urgency::Critical);
     let _ = n.show();
 }
 
