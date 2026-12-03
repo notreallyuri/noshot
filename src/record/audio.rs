@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn modules_are_parsed_and_leftovers_found() {
         let mods = parse_modules(MODULES);
-        assert_eq!(mods.len(), 6);
+        assert_eq!(mods.len(), 7);
         assert_eq!(mods[1], Module { id: 536870915, name: "module-stream-restore".into(), args: String::new() });
         // loopbacks first, the sink last; other sinks and loopbacks are not ours
         assert_eq!(leftovers(&mods), [536870917, 536870918, 536870916]);
