@@ -147,7 +147,7 @@ does recording / replay (`record`, `replay`, ...) and forwards `region`,
 binary. Still on the Lua script: recording, replay.
 
 Next, in order:
-1. Recording, built into noshot: planned in `docs/recording.md` (decisions,
-   architecture, phases 0–5, testing rules). Start with phase 0, the spike.
+1. Recording, driven by gpu-screen-recorder: planned in `docs/recording.md`
+   (decisions, architecture, phases 1–4, testing rules). Start with phase 1.
 
 Known gaps: rotated monitors only warn.

@@ -5,22 +5,27 @@ read it together with CLAUDE.md before starting a phase.
 
 ## Goal
 
-Built-in screen recording and an instant-replay buffer in this binary, with
-everything the Lua script does today, so the Lua script and
-gpu-screen-recorder / wf-recorder can be dropped.
+Screen recording and the instant-replay buffer in this binary, with
+everything the Lua script does today, so the Lua script can be dropped.
 
-## Decisions already made (by the user)
+## Decisions (by the user)
 
-- **No outside programs at runtime.** System *libraries* are fine: libva
-  (hardware encoding), libpipewire (audio), libgbm, libfdk-aac/libopus, the
-  way libxkbcommon already is. Do not run ffmpeg, gpu-screen-recorder, etc.
-  ffmpeg's libraries are also out (bindings lag behind ffmpeg 9.1, and the
-  dependency is heavy).
+- **gpu-screen-recorder is the recording engine.** The "no outside programs"
+  rule stays for screenshots, where chaining grim/slurp/hyprpicker was what
+  kept breaking. Recording is different: gpu-screen-recorder (gsr) is one
+  mature program that already does zero-copy GPU capture, hardware encoding,
+  A/V sync and replay, on AMD, NVIDIA and Intel. Rewriting that would be most
+  of the work for little gain. An earlier version of this plan (commit
+  6581332) designed a fully built-in engine; it is kept as the fallback in
+  "Later" below.
+- **noshot owns everything around the engine:** the commands, region
+  selection in its own overlay, window picking, the state file the bar reads,
+  notifications, and the `[record]` config. The engine sits behind a small
+  internal interface so it could be replaced later.
 - **Default output: H.264 in MP4** (plays everywhere). HEVC and AV1 are
-  config options; the GPU encodes all three.
+  config options.
 - **Full parity, in phases.** Each phase is usable on its own. Until the last
-  phase, the Lua script + gpu-screen-recorder keep doing whatever isn't
-  ported yet.
+  phase, the Lua script keeps doing whatever isn't ported yet.
 
 ## What exists today (Lua, `~/projects/dotfiles/noshot/noshot/record.lua`)
 
@@ -31,7 +36,8 @@ gpu-screen-recorder / wf-recorder can be dropped.
   (cursor is on by default), `--fps=60`, `--quality=very_high`, `--seconds=N`
   (replay length, default `replay_seconds`).
 - Output in `video_dir` (`~/Videos/Recordings`) with `name_format`; stop
-  notification with actions (open via `viewer`).
+  notification with actions (open via `viewer`). Engine: gsr, wf-recorder as
+  a fallback (drop wf-recorder).
 - **Compatibility contract, must keep:** the Noctalia plugin
   (`~/projects/dotfiles/nothings/noctalia/noshot/service.luau`) reads
   `$XDG_RUNTIME_DIR/noshot-record.state`: `key=value` lines `pid`, `comm`,
@@ -42,101 +48,110 @@ gpu-screen-recorder / wf-recorder can be dropped.
   Keybinds run `noshot record`, `record --audio --mic`, `record-pause`,
   `replay`, `replay-save` (Lua `apps.noshot` in `hypr/config/keybinds.lua`).
 
-## Machine facts (checked 2026-12-03)
+## gpu-screen-recorder 6.2 (installed; checked 2026-12-03)
 
-- GPU: AMD RX 9060 XT (RDNA4, radeonsi, Mesa 26.3). VAAPI encode entrypoints:
-  H.264 (CB/Main/High), HEVC Main/Main10, AV1 Profile0.
-- Hyprland 0.57.2 offers `ext_image_copy_capture_manager_v1`,
-  `ext_output_image_capture_source_manager_v1`,
-  `ext_foreign_toplevel_image_capture_source_manager_v1`,
-  `hyprland_toplevel_export_manager_v1`, `zwlr_screencopy_manager_v1`,
-  `zwp_linux_dmabuf_v1`, `wp_linux_drm_syncobj_manager_v1`.
-- Installed: pipewire 1.6, libva 2.24, libfdk-aac, opus, ffmpeg 9.1 (ffprobe
-  is fine for *tests*, never at runtime).
+- Targets: `-w monitor-name | region | portal | focused | window_id`.
+  `-w region -region WxH+X+Y`. `window_id` and `focused` are X11 things; on
+  Wayland a single window is only reachable through `-w portal` (the desktop
+  portal's picker; `-restore-portal-session yes` can skip the dialog next
+  time).
+- Options used here: `-f fps`, `-q quality`, `-k h264|hevc|av1|…`,
+  `-ac aac|opus|…`, `-a default_output|default_input` (`a|b` merges into one
+  track), `-cursor yes|no`, `-c mp4`, `-o file`, `-r seconds -ro dir
+  -replay-storage ram|disk`, `-fm cfr|vfr|content`, `-v no`.
+- **Control: `-ipc <socket>`.** Newline-terminated JSON requests
+  `{"id":n,"name":…,"data":…}`, every request gets a reply
+  `{"id":n,"result":"ok"|"error","data":…}`. Requests: `stop` (reply carries
+  the saved file's path), `save-replay` (`data: {"seconds": n}` optional;
+  reply carries the path), `toggle-pause`, `set-paused` (`data: bool`),
+  `toggle-replay-recording` / `start-replay-recording` (needs `-ro`). Signals
+  (SIGINT stop, SIGUSR1 save replay, SIGUSR2 pause) remain as a fallback.
+  Read `man gpu-screen-recorder` before relying on details.
+- `--list-monitors`, `--list-audio-devices`, `--list-capture-options` help
+  with validation and error messages.
 
 ## Architecture
 
-- **Capture:** `ext-image-copy-capture-v1` into GPU buffers (DMA-BUF,
-  allocated with GBM on the render node, format and modifier picked from the
-  session's constraints / dmabuf feedback). Source: an output, or a toplevel
-  for window recording (works when the window is covered or moved). Cursor via
-  the session's paint-cursors option. Frames arrive on damage: write
-  variable frame rate with real timestamps, capped at `fps`.
-- **Encode:** VAAPI. Import each DMA-BUF as a VA surface (DRM PRIME 2),
-  convert BGRX→NV12 (and crop for region recording) with VA video
-  processing, encode H.264/HEVC/AV1. Candidate crates: `cros-libva` (VA
-  bindings) and `cros-codecs` (has VAAPI encoders); the spike decides whether
-  they fit or a thin hand-written encoder is simpler. Rate control: constant
-  quality (CQP/ICQ) mapped from `quality` presets. Keyframe every ~1 s (replay
-  needs it).
-- **Audio:** PipeWire (`pipewire` crate): default sink monitor for `--audio`,
-  default source for `--mic`, mixed in-process (sum + clamp) into one track;
-  device names configurable. Encode AAC-LC with libfdk-aac (system library);
-  Opus as an option. Timestamps on CLOCK_MONOTONIC like the frames, for sync.
-- **Container:** fragmented MP4 written by our own small muxer module
-  (ftyp/moov with avcC/hvcC/av1C + esds/dOps, then moof+mdat per ~1 s
-  fragment). Fragmented so a crash still leaves a playable file and so replay
-  saving is just "write the buffered fragments". Unit-test the boxes; check
-  real files with ffprobe in tests.
-- **Process model:** `noshot record …` is a client. It talks to a recorder
-  daemon over `$XDG_RUNTIME_DIR/noshot-record.sock`; if none is running, it
-  starts one (`noshot __recorder`, re-exec of `current_exe`, own process
-  group, like the other helpers) and waits for "started". `record-stop`,
-  `record-pause`, `replay`, `replay-save`, `status` are socket commands. The
-  daemon writes the compat state file (`comm=noshot`, `backend=noshot`) and
-  removes it on exit. Screenshots keep working while recording (separate
-  lock); the overlay will show up in the recording, which is acceptable.
-- **Replay:** the daemon encodes continuously into a RAM ring of encoded
-  fragments covering at least `replay_seconds`; `replay-save` writes from the
-  first keyframe inside the window.
-- **Config:** a `[record]` section in `noshot.toml` (`dir`, `name_format`,
-  `fps`, `codec`, `quality`, `cursor`, `audio`, `mic`, `audio_device`,
-  `mic_device`, `audio_codec`, `replay_seconds`), keeping
-  `noshot.example.toml == Config::default()`.
+- **No noshot daemon.** gsr itself is the long-running process. Every
+  `noshot record…` call is a short-lived client:
+  - **start:** build the gsr command line from flags + `[record]` config,
+    spawn gsr detached (own process group, stdout/stderr to
+    `$XDG_RUNTIME_DIR/noshot-record.log`) with
+    `-ipc $XDG_RUNTIME_DIR/noshot-record.sock`, wait until the socket appears
+    or gsr exits (then notify the failure with the log's tail), and write the
+    state file: `pid` = gsr's pid, `comm=gpu-screen-recorder`, `backend=gpu`,
+    `mode`, `file` (output file, or the replay dir), `start`, `paused=0`.
+    Same format the Lua script writes, so the widget needs no change.
+  - **stop / pause / replay-save:** talk to the socket, wait for the reply,
+    update the state file (`paused`), notify. `stop` gets the saved path from
+    the reply and uses the existing `__notify-saved` helper (Open / Show in
+    folder / Delete).
+  - **status:** read the state file, check the pid, print the JSON above.
+  - **stale state:** if the pid is gone, clean up the state file and socket.
+- **Engine interface:** a small trait (`start(spec)`, `stop`, `set_paused`,
+  `save_replay(seconds)`) with the gsr implementation in `src/record/gsr.rs`
+  (or similar); `spec` is noshot's own description of the job (target, fps,
+  quality, codec, audio sources, cursor, replay length, output path).
+- **Targets:**
+  - monitor: by name (`--output`), default the focused one (`hyprland::focused_monitor`);
+  - region: picked in noshot's own overlay (a recording variant of the
+    editor: selection only, bar `Record · Cancel`, window snapping included),
+    passed as `-region`. Check how gsr interprets region coordinates on
+    scaled monitors (logical vs physical) and convert.
+  - window: decide in phase 2 between (a) click a window in the overlay and
+    record its rectangle as a region (no dialog, but it doesn't follow the
+    window if it moves or gets covered) and (b) `-w portal` with a restored
+    session (follows the window, but the portal dialog shows up). Default
+    suggestion: (a), with (b) as an option.
+- **Missing gsr:** a clear error notification ("Recording needs
+  gpu-screen-recorder"), nothing else breaks.
+- **Config:** a `[record]` section in `noshot.toml`: `dir`
+  (`~/Videos/Recordings`), `name_format`, `fps` (60), `codec` (`h264`),
+  `quality` (`very_high`), `audio_codec` (`aac`), `cursor` (true), `audio` /
+  `mic` defaults (false), `audio_device` (`default_output`), `mic_device`
+  (`default_input`), `replay_seconds` (30), `replay_storage` (`ram`), and
+  `binary` (`gpu-screen-recorder`). Keep `noshot.example.toml ==
+  Config::default()`. Validate names against gsr's lists where cheap.
 
 ## Phases
 
-Each phase: Sonnet agent(s) in worktrees (see the user's standing rule: Sonnet
+Each phase: Sonnet agent(s) in worktrees (the user's standing rule: Sonnet
 writes the code; the main session plans, reviews, merges), tests + clippy
 clean, merged to `main` before the next one starts.
 
-0. **Spike (gate).** Hidden subcommand or example: record DP-1 for 10 s via
-   ext-image-copy-capture → DMA-BUF → VAAPI H.264 → raw `.h264` (or a first
-   MP4). Measure CPU use at 1440p60 and check the file with ffprobe and by
-   viewing extracted frames. Settle: GBM allocation and modifiers, BGRX→NV12
-   path (VPP vs. encoder-side conversion), `cros-libva`/`cros-codecs` vs.
-   hand-written, how to pick a window (toplevel source vs.
-   `hyprland_toplevel_export` by window address). **Gate:** smooth 1440p60
-   with low CPU. If DMA-BUF capture or VA import doesn't work, report options
-   before going on (e.g. wlr-screencopy with DMA-BUF).
-1. **Monitor recording, video only.** Daemon + socket, `record` /
-   `record-stop` / `status`, `--output`, cursor, fps, quality, codec, fMP4
-   muxer, compat state file, "saved" notification with the existing actions.
-2. **Audio.** Desktop, mic, mixed; AAC (fdk-aac), Opus option; A/V sync
-   checked on a real clip (e.g. a clap or a test tone).
-3. **Region, window, pause.** Region picked in noshot's own overlay (a
-   recording variant of the editor: selection only, bar `Record · Cancel`,
-   window snapping included); window by click; pause/resume shifting
-   timestamps.
-4. **Replay buffer.** `replay` toggle, `replay-save`, `--seconds`.
-5. **Switch over.** Point the record/replay keybinds at this binary (or have
-   the Lua script forward them like screenshots), update the Noctalia plugin
-   (its bundled `bin/noshot.lua`, settings that still mention satty/editor,
-   README), remove the Lua recorder and the gpu-screen-recorder/wf-recorder
-   dependency, update CLAUDE.md.
+1. **Monitor recording.** `record` (toggle), `record-stop`, `status`,
+   `--output`, `--audio`, `--mic`, `--no-cursor`, fps/quality/codec flags,
+   `[record]` config, state file, socket control, saved notification, failure
+   reporting. Unit-test the gsr command line and the IPC messages (against a
+   fake socket); one short real recording, checked with ffprobe.
+2. **Region, window, pause.** The overlay's recording variant, the window
+   choice above, `record-pause` (`set-paused`, state file `paused`).
+3. **Replay.** `replay` (toggle; `-r`, `-ro`, `-replay-storage`),
+   `replay-save` (`--seconds` via the socket), notifications with the saved
+   clip.
+4. **Switch over.** Point the record/replay keybinds at this binary, update
+   the Noctalia plugin (its bundled `bin/noshot.lua`, settings that still
+   mention satty/editor/OCR language, README), remove the Lua script entirely
+   (nothing will be left in it) and its `~/.local/bin/noshot` symlink (the
+   dotfiles installer in `src/helpers.rs` creates it; make `noshot` on `$PATH`
+   this binary instead, so binds no longer need the full path), drop
+   wf-recorder, update CLAUDE.md.
+
+## Later (only if gsr becomes a problem)
+
+A built-in engine behind the same interface: ext-image-copy-capture DMA-BUF
+frames → VAAPI (H.264/HEVC/AV1 on the RX 9060 XT), PipeWire audio + AAC via
+libfdk-aac, our own fragmented-MP4 writer, replay as a RAM ring of
+fragments. Hyprland 0.57 offers the needed protocols (output and toplevel
+capture sources, linux-dmabuf). See commit 6581332 for the full design.
 
 ## Testing rules
 
 - Recordings contain the user's screen: keep test clips under
-  `/tmp/claude-1000/`, short, and delete them afterwards. Never upload them.
-- Never open the overlay in tests (`noshot region`, region recording);
-  use the preview test pattern for anything visual.
-- Don't leave a recorder daemon running: stop it, then check with
-  `pgrep -f '[_]_recorder'`.
-
-## Open risks
-
-- VA encode from imported RGB DMA-BUFs on radeonsi (modifiers, VPP support).
-- Maturity of Hyprland's ext-image-copy-capture (damage, toplevel sources).
-- `fdk-aac` / `pipewire` crate APIs and versions.
-- A/V sync and drift on long recordings.
+  `/tmp/claude-1000/`, a few seconds long, and delete them afterwards. Never
+  upload them.
+- Never open the overlay in tests (`noshot region`, region recording); use
+  the preview test pattern for anything visual.
+- Don't leave a recorder running: stop it, then check with
+  `pgrep -f '^[g]pu-screen-recorder'` and make sure the state file and socket
+  are gone. Don't touch a recording the user started themselves.
