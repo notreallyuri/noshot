@@ -22,7 +22,7 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
 - **Modules:**
   - `ui.rs` — the selection editor, pure logic (no Wayland): drag / move /
     resize / handles / keys / double-click, and where the size label and the
-    Copy·Save·Cancel bar go. Unit-tested; put interaction changes here first.
+    Copy·Save·Search·Cancel bar go. Unit-tested; put interaction changes here first.
   - `draw.rs` — annotation tools (`P` pen, `A` arrow, `R` rectangle, `M`
     marker, `B` pixelate; `1`–`5` colours; `Ctrl+Z` / `Ctrl+Shift+Z` undo and
     redo; Esc or the tool's key again leaves the tool). Strokes are in global
@@ -39,6 +39,14 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
     Runs on a calloop event loop (Wayland queue = one source); SCTK's
     `get_keyboard_with_repeat` timer repeats held arrow keys.
   - `paint.rs` — software drawing onto the B,G,R,A frame (rounded boxes,
+    circles, thick lines, triangles, pixelate, fontdue text). Font comes from `fc-match sans-serif`.
+  - `search.rs` — reverse image search (`region --search`, the Search button,
+    `Ctrl+F`): uploads the PNG (annotations included) with `ureq` (rustls, no
+    curl) as a hand-built multipart body to `[search].hosts` in order until one
+    answers with a URL, opens `lens_url` + the encoded URL in `browser`
+    (empty = xdg-open; detached), and copies the image URL as text through
+    the same clipboard helper (`__serve-clipboard <mime>`). It neither saves
+    nor copies the PNG. The capture goes to a public host: say so in docs.
     circles, thick lines, triangles, pixelate, outlines, soft shadows, fontdue text).
     `Color` parses `#rrggbb[aa]`. Font comes from `fc-match` with the `[style] font` pattern.
   - `output.rs` — save, save-as dialog, clipboard, notifications.
@@ -99,7 +107,8 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
 
 ## State and roadmap
 
-Done: freeze + region editor (move, resize, handles, arrow nudge, size label,
+Done: reverse image search (see `search.rs`; SUPER+SHIFT+A calls
+`region --search` on this binary), freeze + region editor (move, resize, handles, arrow nudge, size label,
 action bar, held arrows repeat), drawing tools (see `draw.rs`; no text tool
 yet), window snapping (hover highlights the window, a click takes it,
 `region.windows` turns it off), `screen` / `all`, copy / save / save-as, TOML
@@ -107,10 +116,10 @@ config (incl. `[style]` for the overlay's look), notifications with actions. Pri
 ALT+Print (`region --instant`, in place of the Lua `window --pick`) use this
 binary.
 
-Still on the old Lua script: OCR, search, edit (satty), recording, replay.
+Still on the old Lua script: OCR, edit (satty), recording, replay.
 
 Next, in order:
-1. OCR (tesseract) and search as overlay actions, and move SHIFT+Print
+1. OCR (tesseract) as an overlay action, and move SHIFT+Print
    (`region --edit`, satty) onto the built-in drawing tools; then retire the
    Lua screenshot code.
 2. Recording, built into noshot. Decided: no gpu-screen-recorder(-ui) or

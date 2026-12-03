@@ -1,6 +1,7 @@
 //! User settings from `~/.config/nothings/noshot.toml`. Every key is
 //! optional; the command line overrides whatever is set here.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -19,6 +20,7 @@ pub struct Config {
     pub notify: Notify,
     pub region: Region,
     pub capture: Capture,
+    pub search: Search,
     pub style: Style,
 }
 
@@ -82,6 +84,50 @@ impl Default for Region {
 #[serde(default, deny_unknown_fields)]
 pub struct Capture {
     pub cursor: bool,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Search {
+    /// Image hosts to try in order; the first to answer with a URL wins.
+    pub hosts: Vec<Host>,
+    /// The search engine's URL; the image URL is appended, percent-encoded.
+    pub lens_url: String,
+    /// Browser command (may carry arguments); empty means xdg-open.
+    pub browser: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Host {
+    pub url: String,
+    /// Name of the form field carrying the file.
+    pub field: String,
+    /// Extra form fields sent along.
+    #[serde(default)]
+    pub fields: BTreeMap<String, String>,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        let fields = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Self {
+            hosts: vec![
+                Host {
+                    url: "https://litterbox.catbox.moe/resources/internals/api.php".into(),
+                    field: "fileToUpload".into(),
+                    fields: fields(&[("reqtype", "fileupload"), ("time", "24h")]),
+                },
+                Host {
+                    url: "https://catbox.moe/user/api.php".into(),
+                    field: "fileToUpload".into(),
+                    fields: fields(&[("reqtype", "fileupload")]),
+                },
+            ],
+            lens_url: "https://lens.google.com/uploadbyurl?url=".into(),
+            browser: String::new(),
+        }
+    }
 }
 
 /// How the overlay looks. Colours are `"#rrggbb"` or `"#rrggbbaa"`.

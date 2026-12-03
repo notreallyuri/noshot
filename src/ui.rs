@@ -38,6 +38,8 @@ pub enum Action {
     Default,
     Copy,
     Save,
+    /// Upload and reverse image search.
+    Search,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,8 +49,12 @@ pub enum Outcome {
     Cancelled,
 }
 
-pub const BUTTONS: [(&str, Option<Action>); 3] =
-    [("Copy", Some(Action::Copy)), ("Save", Some(Action::Save)), ("Cancel", None)];
+pub const BUTTONS: [(&str, Option<Action>); 4] = [
+    ("Copy", Some(Action::Copy)),
+    ("Save", Some(Action::Save)),
+    ("Search", Some(Action::Search)),
+    ("Cancel", None),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {
@@ -112,6 +118,7 @@ pub enum Key {
     Escape,
     Copy,
     Save,
+    Search,
     Left,
     Right,
     Up,
@@ -775,6 +782,7 @@ impl Editor {
             Key::Enter => self.finish(Action::Default),
             Key::Copy => self.finish(Action::Copy),
             Key::Save => self.finish(Action::Save),
+            Key::Search => self.finish(Action::Search),
             Key::Left | Key::Right | Key::Up | Key::Down => {
                 let Some(s) = self.sel else { return };
                 if self.drag != Drag::None {
@@ -930,6 +938,24 @@ mod tests {
         assert_eq!(e.outcome, Outcome::Pending);
         e.release(p, None);
         assert_eq!(e.outcome, Outcome::Done(Rect::new(100, 100, 200, 100), Action::Save));
+    }
+
+    #[test]
+    fn search_button_and_key() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        let (_, buttons) = e.layout(None).bar.unwrap();
+        assert_eq!(buttons.len(), 4);
+        let b = buttons[2];
+        let p = (b.x + 5.0, b.y + 5.0);
+        e.press(p, 5000, None);
+        e.release(p, None);
+        assert_eq!(e.outcome, Outcome::Done(Rect::new(100, 100, 200, 100), Action::Search));
+
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        e.key(Key::Search, Mods::default());
+        assert_eq!(e.outcome, Outcome::Done(Rect::new(100, 100, 200, 100), Action::Search));
     }
 
     #[test]

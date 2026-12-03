@@ -27,6 +27,25 @@ windows = true    # highlight the window under the pointer; a click takes it
 [capture]
 cursor = false    # include the mouse pointer
 
+[search]
+# `region --search`, the Search button and Ctrl+F: the capture is UPLOADED
+# to a public image host (litterbox keeps it for 24 hours, the catbox
+# fallback keeps it forever; anyone with the link can see it), then
+# Google Lens is opened on it and the image URL is copied. Nothing is saved.
+# Hosts are tried in order until one answers with a URL.
+lens_url = "https://lens.google.com/uploadbyurl?url="   # the image URL is appended
+browser = ""      # "" means xdg-open; may have arguments: "flatpak run org.mozilla.firefox"
+
+[[search.hosts]]
+url = "https://litterbox.catbox.moe/resources/internals/api.php"
+field = "fileToUpload"   # form field carrying the file
+fields = { reqtype = "fileupload", time = "24h" }   # extra form fields
+
+[[search.hosts]]
+url = "https://catbox.moe/user/api.php"
+field = "fileToUpload"
+fields = { reqtype = "fileupload" }
+
 [style]
 # Colours are "#rrggbb" or "#rrggbbaa".
 accent = "#0a84ff"            # active tool, the Copy button, pressed states

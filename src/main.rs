@@ -4,6 +4,7 @@ mod hyprland;
 mod image;
 mod output;
 mod paint;
+mod search;
 mod ui;
 mod wayland;
 
@@ -59,6 +60,11 @@ struct Cli {
     #[arg(long)]
     instant: bool,
 
+    /// Make reverse image search the default action: upload the capture to a
+    /// public image host and open Google Lens on it (nothing is saved).
+    #[arg(long)]
+    search: bool,
+
     /// Notify on every success, whatever the config says.
     #[arg(long, conflicts_with = "no_notify")]
     notify: bool,
@@ -107,11 +113,14 @@ struct Settings {
     notify_save: bool,
     notify_copy: bool,
     notify_errors: bool,
+    search: bool,
+    notify_search: bool,
+    search_cfg: config::Search,
     style: config::Style,
 }
 
 impl Settings {
-    fn new(cli: &Cli, cfg: Config) -> Self {
+    fn new(cli: &Cli, mut cfg: Config) -> Self {
         let default_has = |a| cfg.actions.default.contains(&a);
         Self {
             copy: default_has(Act::Copy) && !cli.no_copy,
@@ -125,6 +134,9 @@ impl Settings {
             notify_save: !cli.no_notify && (cli.notify || cfg.notify.on_save),
             notify_copy: !cli.no_notify && (cli.notify || cfg.notify.on_copy),
             notify_errors: !cli.no_notify && !cli.stdout && cfg.notify.errors,
+            search: cli.search,
+            notify_search: !cli.no_notify,
+            search_cfg: std::mem::take(&mut cfg.search),
             style: cfg.style,
         }
     }
@@ -133,7 +145,10 @@ impl Settings {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     match args.next().and_then(|a| a.into_string().ok()).as_deref() {
-        Some(output::SERVE_CLIPBOARD) => return report(output::serve_clipboard()),
+        Some(output::SERVE_CLIPBOARD) => {
+            let mime = args.next().and_then(|a| a.into_string().ok()).unwrap_or_else(|| "image/png".into());
+            return report(output::serve_clipboard(&mime));
+        }
         Some(output::NOTIFY_SAVED) => {
             let summary = args.next().unwrap_or_default();
             let path = PathBuf::from(args.next().unwrap_or_default());
@@ -268,11 +283,17 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
         return Ok(true);
     }
 
+    let action = if action == Action::Default && s.search { Action::Search } else { action };
+    if action == Action::Search {
+        return search(&png, s).map(|()| true);
+    }
+
     // a button picked in the overlay does exactly that, whatever the default is
     let (want_copy, want_save) = match action {
         Action::Copy => (true, false),
         Action::Save => (false, true),
         Action::Default => (s.copy, s.save),
+        Action::Search => unreachable!("handled above"),
     };
 
     // copy first: it's instant, and the save dialog may sit open a while
@@ -303,4 +324,22 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
         _ => {}
     }
     Ok(true)
+}
+
+/// Upload the capture, open the search, copy the image URL.
+fn search(png: &[u8], s: &Settings) -> Result<()> {
+    if s.notify_search {
+        output::notify("Reverse search", "Uploading capture…", None);
+    }
+    let url = search::run(png, &s.search_cfg)?;
+    if let Err(e) = output::copy_text(&url) {
+        eprintln!("noshot: {e:#}");
+        if s.notify_errors {
+            output::notify_error(&format!("Image URL not copied: {e:#}"));
+        }
+    }
+    if s.notify_search {
+        output::notify("Reverse search", "Opened Google Lens — image URL copied", None);
+    }
+    Ok(())
 }

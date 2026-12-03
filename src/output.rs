@@ -50,9 +50,19 @@ pub fn save(png: &[u8], dir: &Path, name_format: &str) -> Result<PathBuf> {
 /// returns only once that process confirms it owns the clipboard: a "copied"
 /// notification is never sent for a copy that didn't happen.
 pub fn copy(png: &[u8]) -> Result<()> {
+    copy_as(png, "image/png")
+}
+
+/// Put the URL on the clipboard as text.
+pub fn copy_text(text: &str) -> Result<()> {
+    copy_as(text.as_bytes(), "text/plain;charset=utf-8")
+}
+
+fn copy_as(data: &[u8], mime: &str) -> Result<()> {
     let exe = std::env::current_exe().context("locating our own executable")?;
     let mut child = Command::new(exe)
         .arg(SERVE_CLIPBOARD)
+        .arg(mime)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -62,7 +72,7 @@ pub fn copy(png: &[u8]) -> Result<()> {
         .spawn()
         .context("starting the clipboard server")?;
 
-    child.stdin.take().expect("piped").write_all(png).context("handing the image to the clipboard server")?;
+    child.stdin.take().expect("piped").write_all(data).context("handing the image to the clipboard server")?;
 
     let mut line = String::new();
     BufReader::new(child.stdout.take().expect("piped")).read_line(&mut line)?;
@@ -74,13 +84,16 @@ pub fn copy(png: &[u8]) -> Result<()> {
 }
 
 /// Body of the detached clipboard server: own the clipboard, say so, serve.
-pub fn serve_clipboard() -> Result<()> {
+pub fn serve_clipboard(mime: &str) -> Result<()> {
     let mut data = Vec::new();
     std::io::stdin().read_to_end(&mut data)?;
     let mut opts = Options::new();
     opts.foreground(true);
+    // Plain text is offered under every standard text type (text/plain,
+    // UTF8_STRING, STRING, TEXT, ...), not just one.
+    let kind = if mime.starts_with("text/") { MimeType::Text } else { MimeType::Specific(mime.to_string()) };
     let prepared = opts
-        .prepare_copy(Source::Bytes(data.into_boxed_slice()), MimeType::Specific("image/png".into()))
+        .prepare_copy(Source::Bytes(data.into_boxed_slice()), kind)
         .context("taking the clipboard")?;
     let mut out = std::io::stdout();
     writeln!(out, "ok")?;
