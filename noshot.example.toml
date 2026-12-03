@@ -74,6 +74,7 @@ target = "pick"
 portal_restore = false    # true: the picker remembers its last choice and is skipped
 replay_seconds = 30       # instant replay (`replay`): seconds kept (--seconds)
 replay_storage = "ram"    # ram or disk
+replay_buffer_dir = ""    # disk storage: where the buffer lives (empty = `dir`); saved clips move to `dir`
 replay_target = "focused" # "focused", "pick" or a monitor name
 binary = "gpu-screen-recorder"
 menu = true               # a plain `record` first opens a small options menu (audio, mic,

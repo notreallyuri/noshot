@@ -201,6 +201,9 @@ pub struct Record {
     /// Replay buffer length in seconds (`replay`, `--seconds` for one run).
     pub replay_seconds: u32,
     pub replay_storage: ReplayStorage,
+    /// Where `replay_storage = "disk"` keeps its buffer; clips are moved into `dir`.
+    /// Empty: the same as `dir`. Ignored with `ram`.
+    pub replay_buffer_dir: String,
     /// What a plain `record` captures.
     pub target: RecordTarget,
     /// What `replay` captures: "focused", "pick" or a monitor name.
@@ -270,6 +273,7 @@ impl Default for Record {
             mic_device: "default_input".into(),
             replay_seconds: 30,
             replay_storage: ReplayStorage::Ram,
+            replay_buffer_dir: String::new(),
             target: RecordTarget::Pick,
             replay_target: "focused".into(),
             portal_restore: false,
@@ -308,6 +312,11 @@ impl Record {
             (2..=86400).contains(&self.replay_seconds),
             "record.replay_seconds must be between 2 and 86400, not {}",
             self.replay_seconds
+        );
+        let buf = self.replay_buffer_dir.trim();
+        anyhow::ensure!(
+            buf.is_empty() || buf.starts_with('/') || buf.starts_with("~/"),
+            "record.replay_buffer_dir must be empty, an absolute path or start with ~/, not {buf:?}"
         );
         anyhow::ensure!(
             self.duration <= 86400,
@@ -804,6 +813,19 @@ mod tests {
         assert_eq!(c.save.mode, SaveMode::Ask);
         assert_eq!(c.save.dir, "~/Pictures/Screenshots");
         assert_eq!(c.actions.default, vec![Act::Copy, Act::Save]);
+    }
+
+    #[test]
+    fn replay_buffer_dir_validation() {
+        let with = |d: &str| Record {
+            replay_buffer_dir: d.into(),
+            ..Record::default()
+        };
+        for ok in ["", "/tmp/rb", "~/rb"] {
+            assert!(with(ok).validate().is_ok(), "{ok}");
+        }
+        assert!(with("rb").validate().is_err());
+        assert!(with("./rb").validate().is_err());
     }
 
     #[test]

@@ -118,6 +118,12 @@ them. This binary is now the only `noshot` on `$PATH`.
     unroutable name (`app:`) -> gsr gets the devices directly, `audio.live=false`, strip toggles
     dead, one notice. Parsing and command lines are pure and unit-tested; real pactl only in
     the ignored `routing_real` test.
+    **Replay clips** (`replay.rs`): `[record] replay_buffer_dir` (disk storage only) is gsr's
+    `-o`, since gsr keeps its `gsr-replay-<time>.gsr` buffer folder in the `-o` dir; the state
+    file's `file` stays `dir`. `replay-save` moves the clip gsr reports into `dir` as
+    `name_format` + `unique_path` (also with no buffer dir), rename or copy+fsync+delete; on
+    failure the clip stays put with a warning. `replay` start deletes leftover
+    `gsr-replay*.gsr` directories (exact match) in the buffer dir.
     `[record]` config; record-only flags are rejected with screenshot modes
     and vice versa (`main::misplaced_flags`).
   - `record/` — screen recording through gpu-screen-recorder (`docs/recording.md`).

@@ -12,6 +12,7 @@ mod gsr;
 mod menu;
 mod menu_wl;
 mod region;
+mod replay;
 mod strip;
 mod strip_wl;
 
@@ -54,7 +55,7 @@ pub struct Spec {
     /// Audio sources, mixed into one track. Empty means no audio.
     pub audio: Vec<String>,
     pub cursor: bool,
-    /// For a replay buffer `output` is the directory clips land in.
+    /// For a replay buffer `output` is the directory gsr keeps its buffer and writes clips in.
     pub output: PathBuf,
     pub replay: Option<Replay>,
 }
@@ -447,7 +448,8 @@ pub fn run(command: Command, args: &Args, cfg: &Config) -> Result<bool> {
     let _lock = lock(&paths)?;
     match (command, read_live_or_adopt(&paths)) {
         (Command::ReplaySave, Some(state)) => {
-            replay_save(&engine, &state, args.seconds, &notices).map(|()| true)
+            let name_format = args.name_format.as_deref().unwrap_or(&rec.name_format);
+            replay_save(&engine, &state, args.seconds, name_format, &notices).map(|()| true)
         }
         (Command::ReplaySave, None) => {
             eprintln!("noshot: the replay buffer is not running (start it with `noshot replay`)");
@@ -732,8 +734,13 @@ fn start_replay(
     engine.check_target(&target)?;
     let dir = args.dir.clone().unwrap_or_else(|| config::expand(&rec.dir));
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let buffer_dir = replay_buffer_dir(rec, &dir);
+    std::fs::create_dir_all(&buffer_dir)
+        .with_context(|| format!("creating {}", buffer_dir.display()))?;
+    // nothing runs (the caller checked), so folders gsr left from a crash are dead weight
+    replay::clear_leftovers(&buffer_dir);
     let label = target_label(&target);
-    let mut spec = build_spec(args, rec, target, dir.clone())?;
+    let mut spec = build_spec(args, rec, target, buffer_dir)?;
     spec.replay = Some(Replay {
         seconds,
         storage: rec.replay_storage.as_str(),
@@ -767,6 +774,17 @@ fn start_replay(
     }
 }
 
+/// Where gsr keeps the buffer and writes clips: `[record] replay_buffer_dir`
+/// with disk storage, else (or when empty) the clip directory `dir`.
+fn replay_buffer_dir(rec: &Record, dir: &Path) -> PathBuf {
+    let custom = rec.replay_buffer_dir.trim();
+    if rec.replay_storage == config::ReplayStorage::Disk && !custom.is_empty() {
+        config::expand(custom)
+    } else {
+        dir.to_path_buf()
+    }
+}
+
 /// `90` as "1m 30s", `30` as "30s".
 fn human_secs(secs: u32) -> String {
     match (secs / 3600, secs / 60 % 60, secs % 60) {
@@ -784,6 +802,7 @@ fn replay_save(
     engine: &dyn Engine,
     state: &State,
     seconds: Option<u32>,
+    name_format: &str,
     notices: &Notices,
 ) -> Result<()> {
     if state.mode != "replay" {
@@ -805,8 +824,20 @@ fn replay_save(
             if std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0) == 0 {
                 bail!("the recorder reported {} but it is empty or missing", file.display());
             }
+            // gsr names it Replay_<time>.mp4, possibly in the buffer dir: file it
+            // under name_format in the clip dir (state.file), never losing it
+            let (file, warning) = replay::place_clip(&file, Path::new(&state.file), name_format);
+            if let Some(why) = &warning {
+                eprintln!("noshot: could not move the clip to {}: {why}", state.file);
+            }
             if notices.saved {
-                output::notify_saved(&summary, &file);
+                match warning {
+                    None => output::notify_saved(&summary, &file),
+                    Some(_) => output::notify_saved(
+                        &format!("{summary} (could not be moved to {})", output::shorten(Path::new(&state.file))),
+                        &file,
+                    ),
+                }
             }
         }
         // a buffer started by the old Lua script: signalled, no path told
@@ -1740,17 +1771,116 @@ mod tests {
     }
 
     #[test]
+    fn replay_buffer_dir_only_applies_to_disk_storage() {
+        let clips = Path::new("/v/clips");
+        let mut rec = Record::default();
+        assert_eq!(replay_buffer_dir(&rec, clips), clips);
+        rec.replay_buffer_dir = "/b/buf".into();
+        // ram: ignored
+        assert_eq!(replay_buffer_dir(&rec, clips), clips);
+        rec.replay_storage = config::ReplayStorage::Disk;
+        assert_eq!(replay_buffer_dir(&rec, clips), Path::new("/b/buf"));
+        rec.replay_buffer_dir = "  ".into();
+        assert_eq!(replay_buffer_dir(&rec, clips), clips);
+    }
+
+    #[test]
+    fn start_replay_uses_the_buffer_dir_and_clears_leftovers() {
+        let dir = tmp("replay-buf");
+        let paths = Paths::in_dir(&dir);
+        let clips = dir.join("clips");
+        let buf = dir.join("buf");
+        std::fs::create_dir_all(buf.join("gsr-replay-old.gsr")).unwrap();
+        std::fs::create_dir_all(buf.join("keep")).unwrap();
+        let mut cfg = Config::default();
+        cfg.record.replay_storage = config::ReplayStorage::Disk;
+        cfg.record.replay_buffer_dir = buf.to_string_lossy().into_owned();
+        let spy = Spy(Default::default(), Default::default());
+        let args = Args {
+            dir: Some(clips.clone()),
+            ..Args::default()
+        };
+        assert!(start_replay(&paths, &spy, &args, &cfg, &QUIET, || Ok("DP-2".into())).unwrap());
+        assert_eq!(spy.0.borrow()[0].output, buf);
+        assert!(!buf.join("gsr-replay-old.gsr").exists() && buf.join("keep").is_dir());
+        // the state names the clip directory, where the clips end up
+        let s = State::parse(&std::fs::read_to_string(&paths.state).unwrap()).unwrap();
+        assert_eq!(s.file, clips.to_str().unwrap());
+        assert!(clips.is_dir());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An engine whose saves land on a fixed file.
+    struct Clip(PathBuf);
+
+    impl Engine for Clip {
+        fn check_target(&self, _: &Target) -> Result<()> {
+            Ok(())
+        }
+        fn start(&self, _: &Spec) -> Result<Start> {
+            Ok(Start::Cancelled)
+        }
+        fn stop(&self, _: &State) -> Result<Option<PathBuf>> {
+            Ok(None)
+        }
+        fn save_replay(&self, _: &State, _: Option<u32>) -> Result<Option<PathBuf>> {
+            let p = self.0.clone();
+            std::fs::write(&p, b"clip")?;
+            Ok(Some(p))
+        }
+        fn set_paused(&self, _: &State, _: bool) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn replay_save_moves_the_clip_into_the_clip_dir_uniquely() {
+        let dir = tmp("replay-move");
+        let clips = dir.join("clips");
+        let buf = dir.join("buf");
+        std::fs::create_dir_all(&buf).unwrap();
+        let state = State {
+            mode: "replay".into(),
+            file: clips.to_string_lossy().into_owned(),
+            ..state()
+        };
+        let engine = Clip(buf.join("Replay_x.mp4"));
+        replay_save(&engine, &state, None, "clip", &QUIET).unwrap();
+        replay_save(&engine, &state, None, "clip", &QUIET).unwrap();
+        assert_eq!(std::fs::read(clips.join("clip.mp4")).unwrap(), b"clip");
+        assert_eq!(std::fs::read(clips.join("clip-1.mp4")).unwrap(), b"clip");
+        assert!(!buf.join("Replay_x.mp4").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn replay_save_keeps_the_clip_where_it_is_if_the_move_fails() {
+        let dir = tmp("replay-nomove");
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let state = State {
+            mode: "replay".into(),
+            file: blocker.join("clips").to_string_lossy().into_owned(),
+            ..state()
+        };
+        let engine = Clip(dir.join("Replay_x.mp4"));
+        replay_save(&engine, &state, None, "clip", &QUIET).unwrap();
+        assert_eq!(std::fs::read(dir.join("Replay_x.mp4")).unwrap(), b"clip");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn replay_save_passes_the_length_and_checks_the_mode() {
         let spy = Spy(Default::default(), Default::default());
-        replay_save(&spy, &replay_state(), None, &QUIET).unwrap();
-        replay_save(&spy, &replay_state(), Some(7), &QUIET).unwrap();
+        replay_save(&spy, &replay_state(), None, "n", &QUIET).unwrap();
+        replay_save(&spy, &replay_state(), Some(7), "n", &QUIET).unwrap();
         assert_eq!(*spy.1.borrow(), vec![None, Some(7)]);
         // a recording is not a replay buffer
-        let e = replay_save(&spy, &state(), None, &QUIET).unwrap_err().to_string();
+        let e = replay_save(&spy, &state(), None, "n", &QUIET).unwrap_err().to_string();
         assert!(e.contains("not the replay buffer"), "{e}");
         // bad lengths never reach the engine
         for n in [0, 86401] {
-            assert!(replay_save(&spy, &replay_state(), Some(n), &QUIET).is_err());
+            assert!(replay_save(&spy, &replay_state(), Some(n), "n", &QUIET).is_err());
         }
         assert_eq!(spy.1.borrow().len(), 2);
     }

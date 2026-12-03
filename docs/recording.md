@@ -219,6 +219,25 @@ everything the Lua script does today, so the Lua script can be dropped.
   and `replay` refuse to run beside each other with an error; the Lua script's toggle stopped
   whatever was running.
 
+### Facts found while building `replay_buffer_dir` (verified with a real run)
+
+- gsr has no option for the disk buffer's place: with `-replay-storage disk` it creates, inside
+  the `-o` directory, a folder `gsr-replay-<start time>.gsr` (e.g.
+  `gsr-replay-2026-12-03_15-04-39.gsr`, mode 0700) holding segment files (`Replay_0.gsr`,
+  growing). A save writes `Replay_<time>.mp4` into the same `-o` directory (the folder stays).
+  A clean `stop` deletes the folder; only the mp4 remains. A crash or kill leaves the folder.
+- So the buffer is moved by pointing `-o` at another directory, and the saved clip is moved
+  out of it afterwards. Design: `[record] replay_buffer_dir` (empty = `dir`; `~` expanded;
+  created; must be absolute or `~/`; ignored with `ram`). gsr gets `-o <buffer dir>`; the state
+  file's `file` stays the clip dir (`dir`), which is what `replay-save` moves clips into.
+- `replay-save` takes the path from the IPC reply and moves the clip to
+  `dir/<name_format>.mp4` through `output::unique_path` (so two saves in one second no longer
+  overwrite), also when the buffer dir is the clip dir (a rename in place; `name_format` applies
+  to all replays). Rename, else copy + fsync + delete across filesystems. If the move fails the
+  clip stays where gsr wrote it, with a warning on stderr and in the notification.
+- Stale cleanup: `replay` start with no live recorder deletes directories named exactly
+  `gsr-replay*.gsr` in the buffer dir (never files, links or anything else) (`replay.rs`).
+
 ## Architecture
 
 - **No noshot daemon.** gsr itself is the long-running process. Every
@@ -292,7 +311,7 @@ everything the Lua script does today, so the Lua script can be dropped.
   (`~/Videos/Recordings`), `name_format`, `fps` (60), `codec` (`h264`),
   `quality` (`very_high`), `audio_codec` (`aac`), `cursor` (true), `audio` /
   `mic` defaults (false), `audio_device` (`default_output`), `mic_device`
-  (`default_input`), `replay_seconds` (30), `replay_storage` (`ram`), and
+  (`default_input`), `replay_seconds` (30), `replay_storage` (`ram`), `replay_buffer_dir` (empty = `dir`), and
   `target` (`pick`), `replay_target` (`focused`), `portal_restore` (false),
   `binary` (`gpu-screen-recorder`). Keep `noshot.example.toml ==
   Config::default()`. Validate names against gsr's lists where cheap.
