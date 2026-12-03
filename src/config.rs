@@ -308,6 +308,8 @@ pub struct Style {
     pub shadow: bool,
     /// Draw the resize circles on the selection's corners and edges.
     pub handles: bool,
+    /// The record button of the recording menu.
+    pub record: Color,
 }
 
 impl Default for Style {
@@ -326,6 +328,7 @@ impl Default for Style {
             font_size: 13.0,
             shadow: true,
             handles: false,
+            record: Color(255, 69, 58, 255),
         }
     }
 }

@@ -95,3 +95,4 @@ font = "sans-serif:weight=medium"   # fontconfig pattern (see `fc-match`)
 font_size = 13                # logical px
 shadow = true                 # soft drop shadows under panels
 handles = false               # draw the resize circles on the selection's corners and edges
+record = "#ff453a"            # the recording menu's record button
