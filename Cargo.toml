@@ -2,6 +2,12 @@
 name = "noshot"
 version = "0.1.0"
 edition = "2024"
+description = "Screenshot and screen-recording tool for Hyprland: freeze the screen, select and annotate a region, copy, save, OCR or search; record with gpu-screen-recorder"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/notreallyuri/noshot"
+readme = "README.md"
+keywords = ["screenshot", "screen-recorder", "hyprland", "wayland", "ocr"]
+categories = ["command-line-utilities", "multimedia::video"]
 
 [dependencies]
 anyhow = "1.0.105"
