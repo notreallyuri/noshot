@@ -25,6 +25,8 @@ which kept breaking because it chained hyprpicker + slurp + grim and polled
     Copy·Save·Cancel bar go. Unit-tested; put interaction changes here first.
   - `wayland.rs` — screencopy, layer-shell overlays, input → `Editor`,
     redraws only overlays whose old ∪ new layout bounds changed, cursor shapes.
+    Runs on a calloop event loop (Wayland queue = one source); SCTK's
+    `get_keyboard_with_repeat` timer repeats held arrow keys.
   - `paint.rs` — software drawing onto the B,G,R,A frame (rounded boxes,
     circles, fontdue text). Font comes from `fc-match sans-serif`.
   - `output.rs` — save, save-as dialog, clipboard, notifications.
@@ -93,7 +95,7 @@ binary.
 Still on the old Lua script: OCR, search, edit (satty), recording, replay.
 
 Next, in order:
-1. Key repeat for arrows (needs a timer, e.g. calloop), then drawing tools in
+1. Drawing tools in
    the overlay: pen, arrow, rectangle, highlighter, pixelate, undo; keyboard
    first (`P A R M B`, `Ctrl+Z`, `1`–`5` colours), drawings stored in global
    coordinates so the selection can still move. No text tool yet.
@@ -102,4 +104,4 @@ Next, in order:
 3. Recording: likely gpu-screen-recorder-ui (already installed) instead of
    noshot; decide before porting anything.
 
-Known gaps: rotated monitors only warn; holding an arrow key doesn't repeat.
+Known gaps: rotated monitors only warn.

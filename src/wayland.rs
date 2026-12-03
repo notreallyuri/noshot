@@ -6,6 +6,10 @@
 //! them. The selection is cut from those same frames, so nothing on screen
 //! (the overlay included) can end up in the result, and there is no second
 //! capture that could race the overlay going away.
+//!
+//! Events are driven by a calloop event loop (the Wayland queue is one source
+//! in it), which is what lets held arrow keys repeat: SCTK arms a timer in the
+//! loop from the compositor's repeat rate and delay.
 
 use anyhow::{Context, Result, anyhow, bail};
 use smithay_client_toolkit::{
@@ -14,8 +18,10 @@ use smithay_client_toolkit::{
     dispatch2::Dispatch2,
     output::{OutputHandler, OutputInfo, OutputState},
     reexports::{
+        calloop::{EventLoop, LoopHandle},
+        calloop_wayland_source::WaylandSource,
         client::{
-            Connection, EventQueue, Proxy, QueueHandle,
+            Connection, Proxy, QueueHandle,
             globals::registry_queue_init,
             protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
         },
@@ -106,6 +112,8 @@ struct Overlay {
 }
 
 pub struct App {
+    qh: QueueHandle<App>,
+    loop_handle: LoopHandle<'static, App>,
     registry: RegistryState,
     output_state: OutputState,
     seat_state: SeatState,
@@ -137,7 +145,8 @@ pub struct App {
 
 /// A connection to the compositor and the frames captured through it.
 pub struct Session {
-    queue: EventQueue<App>,
+    conn: Connection,
+    event_loop: EventLoop<'static, App>,
     app: App,
 }
 
@@ -165,7 +174,11 @@ impl Session {
             .bind::<ZwlrScreencopyManagerV1, App, Global>(&qh, 1..=3, Global)
             .context("the compositor does not support wlr-screencopy")?;
 
+        let event_loop = EventLoop::<App>::try_new().context("creating the event loop")?;
+
         let mut app = App {
+            qh: qh.clone(),
+            loop_handle: event_loop.handle(),
             registry: RegistryState::new(&globals),
             output_state: OutputState::new(&globals, &qh),
             seat_state: SeatState::new(&globals, &qh),
@@ -194,7 +207,10 @@ impl Session {
         // outputs, their xdg-output geometry and the seat arrive over a couple of rounds
         queue.roundtrip(&mut app)?;
         queue.roundtrip(&mut app)?;
-        Ok(Self { queue, app })
+        WaylandSource::new(conn.clone(), queue)
+            .insert(event_loop.handle())
+            .map_err(|e| anyhow!("adding the Wayland connection to the event loop: {e}"))?;
+        Ok(Self { conn, event_loop, app })
     }
 
     pub fn monitor_names(&self) -> Vec<String> {
@@ -208,7 +224,7 @@ impl Session {
 
     /// Freeze the named monitors (all of them for `None`) into memory.
     pub fn capture(&mut self, only: Option<&str>, cursor: bool) -> Result<&[Shot]> {
-        let qh = self.queue.handle();
+        let qh = self.app.qh.clone();
         let app = &mut self.app;
 
         for output in app.output_state.outputs() {
@@ -239,7 +255,7 @@ impl Session {
         }
 
         while self.app.captures.iter().any(|c| c.result.is_none()) {
-            self.queue.blocking_dispatch(&mut self.app)?;
+            self.event_loop.dispatch(None, &mut self.app)?;
         }
 
         for cap in std::mem::take(&mut self.app.captures) {
@@ -258,7 +274,7 @@ impl Session {
     /// first drag finishes straight away. `windows` (topmost first) are what a
     /// click snaps to.
     pub fn select(&mut self, windows: Vec<Rect>, instant: bool) -> Result<Option<(Rect, Action)>> {
-        let qh = self.queue.handle();
+        let qh = self.app.qh.clone();
         let app = &mut self.app;
         app.font = Font::system();
         app.editor = Some(Editor::new(
@@ -309,7 +325,7 @@ impl Session {
         }
 
         while self.app.editor.as_ref().is_some_and(|e| e.outcome == Outcome::Pending) {
-            self.queue.blocking_dispatch(&mut self.app)?;
+            self.event_loop.dispatch(None, &mut self.app)?;
         }
 
         // take the overlays down before anything else happens on screen
@@ -322,7 +338,7 @@ impl Session {
         if let Some(shape) = self.app.pointer_shape.take() {
             shape.destroy();
         }
-        self.queue.roundtrip(&mut self.app)?;
+        self.conn.roundtrip()?;
 
         Ok(match self.app.editor.take().map(|e| e.outcome) {
             Some(Outcome::Done(r, action)) => Some((r, action)),
@@ -381,6 +397,31 @@ impl App {
         {
             shape.set_shape(serial, to_shape(cursor));
             self.cursor = Some(cursor);
+        }
+    }
+
+    fn key_for(&self, keysym: Keysym) -> Option<Key> {
+        Some(match keysym {
+            Keysym::Escape => Key::Escape,
+            Keysym::Return | Keysym::KP_Enter => Key::Enter,
+            Keysym::Left => Key::Left,
+            Keysym::Right => Key::Right,
+            Keysym::Up => Key::Up,
+            Keysym::Down => Key::Down,
+            Keysym::c | Keysym::C if self.mods.ctrl => Key::Copy,
+            Keysym::s | Keysym::S if self.mods.ctrl => Key::Save,
+            _ => return None,
+        })
+    }
+
+    /// A held key fired again (from SCTK's repeat timer). Uses the modifiers
+    /// as they are now, so letting go of Shift mid-hold switches to moving.
+    fn repeat(&mut self, event: KeyEvent) {
+        let Some(key) = self.key_for(event.keysym) else { return };
+        if let Some(e) = &mut self.editor {
+            e.repeat_key(key, self.mods);
+            let qh = self.qh.clone();
+            self.editor_changed(&qh);
         }
     }
 
@@ -730,7 +771,8 @@ impl SeatHandler for App {
 
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
+            let repeat = Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, event: KeyEvent| app.repeat(event));
+            self.keyboard = self.seat_state.get_keyboard_with_repeat(qh, &seat, None, self.loop_handle.clone(), repeat).ok();
         }
         if capability == Capability::Pointer && self.pointer.is_none()
             && let Ok(pointer) = self.seat_state.get_pointer(qh, &seat) {
@@ -769,18 +811,7 @@ impl KeyboardHandler for App {
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
 
     fn press_key(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
-        let ctrl = self.mods.ctrl;
-        let key = match event.keysym {
-            Keysym::Escape => Key::Escape,
-            Keysym::Return | Keysym::KP_Enter => Key::Enter,
-            Keysym::Left => Key::Left,
-            Keysym::Right => Key::Right,
-            Keysym::Up => Key::Up,
-            Keysym::Down => Key::Down,
-            Keysym::c | Keysym::C if ctrl => Key::Copy,
-            Keysym::s | Keysym::S if ctrl => Key::Save,
-            _ => return,
-        };
+        let Some(key) = self.key_for(event.keysym) else { return };
         if let Some(e) = &mut self.editor {
             e.key(key, self.mods);
             self.editor_changed(qh);

@@ -110,6 +110,13 @@ pub enum Key {
     Down,
 }
 
+impl Key {
+    /// Only nudging repeats while held; Enter, Escape, Copy and Save must not.
+    pub fn repeats(self) -> bool {
+        matches!(self, Key::Left | Key::Right | Key::Up | Key::Down)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Mods {
     pub shift: bool,
@@ -522,6 +529,14 @@ impl Editor {
         }
     }
 
+    /// A held key firing again: like `key`, but only for keys that repeat and
+    /// only while the editor is still running.
+    pub fn repeat_key(&mut self, key: Key, mods: Mods) {
+        if key.repeats() && self.outcome == Outcome::Pending {
+            self.key(key, mods);
+        }
+    }
+
     fn keep_on_desktop(&self, r: Rect) -> Rect {
         let d = self.desktop;
         let x = r.x.min(d.right() - r.w).max(d.x);
@@ -658,6 +673,30 @@ mod tests {
         assert_eq!(e.sel, Some(Rect::new(101, 110, 200, 100)));
         e.key(Key::Left, Mods { shift: true, ctrl: false });
         assert_eq!(e.sel, Some(Rect::new(101, 110, 199, 100)));
+    }
+
+    #[test]
+    fn only_arrows_repeat() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        let shift = Mods { shift: true, ctrl: false };
+        e.repeat_key(Key::Right, Mods::default());
+        e.repeat_key(Key::Right, shift);
+        assert_eq!(e.sel, Some(Rect::new(101, 100, 201, 100)));
+        for k in [Key::Enter, Key::Escape, Key::Copy, Key::Save] {
+            assert!(!k.repeats());
+            e.repeat_key(k, Mods::default());
+            assert_eq!(e.outcome, Outcome::Pending);
+        }
+    }
+
+    #[test]
+    fn no_repeat_after_the_editor_finished() {
+        let mut e = editor();
+        drag(&mut e, (100.0, 100.0), (300.0, 200.0), 0);
+        e.key(Key::Enter, Mods::default());
+        e.repeat_key(Key::Right, Mods::default());
+        assert_eq!(e.sel, Some(Rect::new(100, 100, 200, 100)));
     }
 
     fn with_windows() -> Editor {
