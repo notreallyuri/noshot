@@ -173,8 +173,14 @@ impl Canvas<'_> {
     }
 
     pub fn circle(&mut self, cx: f32, cy: f32, radius: f32, c: Color) {
-        for y in Self::span(cy - radius - 1.0, cy + radius + 1.0, self.height) {
-            for x in Self::span(cx - radius - 1.0, cx + radius + 1.0, self.width) {
+        self.circle_clipped(cx, cy, radius, c, (0, 0, self.width, self.height));
+    }
+
+    pub fn circle_clipped(&mut self, cx: f32, cy: f32, radius: f32, c: Color, clip: Clip) {
+        let ys = Self::span(cy - radius - 1.0, cy + radius + 1.0, clip.3.min(self.height));
+        let xs = Self::span(cx - radius - 1.0, cx + radius + 1.0, clip.2.min(self.width));
+        for y in ys.start.max(clip.1)..ys.end {
+            for x in xs.start.max(clip.0)..xs.end {
                 let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
                 self.blend(x, y, c, radius + 0.5 - d);
             }
@@ -327,6 +333,39 @@ impl Canvas<'_> {
         self.text_clipped(font, s, x, baseline, px, c, all);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn blit_glyph(
+        &mut self,
+        m: &fontdue::Metrics,
+        bitmap: &[u8],
+        pen: f32,
+        baseline: f32,
+        c: Color,
+        clip: Clip,
+    ) {
+        let (cx1, cy1) = (
+            clip.2.min(self.width) as i64,
+            clip.3.min(self.height) as i64,
+        );
+        let (cx0, cy0) = (clip.0 as i64, clip.1 as i64);
+        let gx = (pen + m.xmin as f32).round() as i64;
+        let gy = (baseline - (m.height as i32 + m.ymin) as f32).round() as i64;
+        for row in 0..m.height {
+            let y = gy + row as i64;
+            if y < cy0 || y >= cy1 {
+                continue;
+            }
+            for col in 0..m.width {
+                let x = gx + col as i64;
+                if x < cx0 || x >= cx1 {
+                    continue;
+                }
+                let cov = bitmap[row * m.width + col] as f32 / 255.0;
+                self.blend(x as usize, y as usize, c, cov);
+            }
+        }
+    }
+
     /// Like `text`, but nothing outside `clip` is touched.
     #[allow(clippy::too_many_arguments)]
     pub fn text_clipped(
@@ -339,31 +378,52 @@ impl Canvas<'_> {
         c: Color,
         clip: Clip,
     ) {
-        let (cx1, cy1) = (
-            clip.2.min(self.width) as i64,
-            clip.3.min(self.height) as i64,
-        );
-        let (cx0, cy0) = (clip.0 as i64, clip.1 as i64);
         let mut pen = x;
         for ch in s.chars() {
             let (m, bitmap) = font.inner.rasterize(ch, px);
-            let gx = (pen + m.xmin as f32).round() as i64;
-            let gy = (baseline - (m.height as i32 + m.ymin) as f32).round() as i64;
-            for row in 0..m.height {
-                let y = gy + row as i64;
-                if y < cy0 || y >= cy1 {
-                    continue;
-                }
-                for col in 0..m.width {
-                    let x = gx + col as i64;
-                    if x < cx0 || x >= cx1 {
-                        continue;
-                    }
-                    let cov = bitmap[row * m.width + col] as f32 / 255.0;
-                    self.blend(x as usize, y as usize, c, cov);
-                }
-            }
+            self.blit_glyph(&m, &bitmap, pen, baseline, c, clip);
             pen += m.advance_width;
+        }
+    }
+
+    /// Like `text_clipped`, with an 8-neighbour halo of radius `d` drawn beneath
+    /// the glyphs. Rasterizes each character once rather than nine times.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_halo_clipped(
+        &mut self,
+        font: &Font,
+        s: &str,
+        x: f32,
+        baseline: f32,
+        px: f32,
+        c: Color,
+        halo: Color,
+        d: f32,
+        clip: Clip,
+    ) {
+        let mut glyphs = Vec::with_capacity(s.len());
+        let mut pen = x;
+        for ch in s.chars() {
+            let (m, bitmap) = font.inner.rasterize(ch, px);
+            glyphs.push((pen, m, bitmap));
+            pen += m.advance_width;
+        }
+        for (ox, oy) in [
+            (-d, 0.0),
+            (d, 0.0),
+            (0.0, -d),
+            (0.0, d),
+            (-d, -d),
+            (d, -d),
+            (-d, d),
+            (d, d),
+        ] {
+            for (pen, m, bitmap) in &glyphs {
+                self.blit_glyph(m, bitmap, pen + ox, baseline + oy, halo, clip);
+            }
+        }
+        for (pen, m, bitmap) in &glyphs {
+            self.blit_glyph(m, bitmap, *pen, baseline, c, clip);
         }
     }
 }

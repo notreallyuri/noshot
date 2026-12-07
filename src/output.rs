@@ -48,6 +48,16 @@ pub fn save(png: &[u8], dir: &Path, name_format: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Write `png` directly to `path`, creating missing parent directories.
+pub fn save_to(png: &[u8], path: &Path) -> Result<PathBuf> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    std::fs::write(path, png).with_context(|| format!("writing {}", path.display()))?;
+    Ok(path.to_path_buf())
+}
+
 /// Put `png` on the clipboard.
 ///
 /// Wayland clipboards are served by the process that set them, for as long
@@ -280,11 +290,59 @@ pub fn notify_error_as(summary: &str, body: &str) {
     let _ = n.show();
 }
 
+fn shorten_with(path: &Path, home: Option<&Path>) -> String {
+    if let Some(home) = home.filter(|h| !h.as_os_str().is_empty())
+        && let Ok(rest) = path.strip_prefix(home)
+    {
+        return if rest.as_os_str().is_empty() {
+            "~".into()
+        } else {
+            format!("~/{}", rest.display())
+        };
+    }
+    path.display().to_string()
+}
+
 /// `~/Pictures/Screenshots` written short, for notifications.
 pub fn shorten(path: &Path) -> String {
-    let s = path.display().to_string();
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && s.starts_with(&home) => format!("~{}", &s[home.len()..]),
-        _ => s,
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    shorten_with(path, home.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shorten_respects_path_boundaries() {
+        let home = Some(Path::new("/home/yuri"));
+        assert_eq!(
+            shorten_with(Path::new("/home/yuri/Pictures/a.png"), home),
+            "~/Pictures/a.png"
+        );
+        assert_eq!(shorten_with(Path::new("/home/yuri"), home), "~");
+        assert_eq!(
+            shorten_with(Path::new("/home/yuri2/a.png"), home),
+            "/home/yuri2/a.png"
+        );
+        assert_eq!(
+            shorten_with(Path::new("/home/yuri/a.png"), Some(Path::new(""))),
+            "/home/yuri/a.png"
+        );
+        assert_eq!(
+            shorten_with(Path::new("/tmp/a.png"), None),
+            "/tmp/a.png"
+        );
+    }
+
+    #[test]
+    fn save_to_creates_parents_and_writes() {
+        let base = std::env::temp_dir().join(format!("noshot-save-to-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let target = base.join("nested/dir/shot.png");
+        let saved = save_to(b"PNG", &target).unwrap();
+        assert_eq!(saved, target);
+        assert_eq!(std::fs::read(&target).unwrap(), b"PNG");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -24,7 +24,7 @@ instant = false   # capture as soon as the drag ends, no editing step
 windows = true    # highlight the window under the pointer; a click takes it
                   # (with no window there, a click takes the whole monitor)
 edit_tool = "pen" # tool that `region --edit` starts with:
-                  # pen, arrow, rect, ellipse, triangle, text, marker or pixelate
+                  # pen, arrow, rect, ellipse, triangle, text, step, marker or pixelate
 edit = false      # always start `region` in drawing mode, as with --edit
 
 [capture]
@@ -112,3 +112,4 @@ font_size = 13                # logical px
 shadow = true                 # soft drop shadows under panels
 handles = false               # draw the resize circles on the selection's corners and edges
 record = "#ff453a"            # the recording menu's record button
+palette = ["#ed333b", "#ffd60a", "#34c759", "#0a84ff", "#ffffff"]   # annotation colours (keys 1-5)

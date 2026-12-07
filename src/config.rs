@@ -100,6 +100,7 @@ pub enum EditTool {
     Ellipse,
     Triangle,
     Text,
+    Step,
     Marker,
     Pixelate,
 }
@@ -114,6 +115,7 @@ impl EditTool {
             EditTool::Ellipse => Tool::Ellipse,
             EditTool::Triangle => Tool::Triangle,
             EditTool::Text => Tool::Text,
+            EditTool::Step => Tool::Step,
             EditTool::Marker => Tool::Marker,
             EditTool::Pixelate => Tool::Pixelate,
         }
@@ -431,6 +433,8 @@ pub struct Style {
     pub handles: bool,
     /// The record button of the recording menu.
     pub record: Color,
+    /// The 5 annotation colours (keys 1-5).
+    pub palette: [Color; 5],
 }
 
 impl Default for Style {
@@ -455,6 +459,7 @@ impl Default for Style {
             shadow: true,
             handles: false,
             record: Color(255, 69, 58, 255),
+            palette: crate::draw::PALETTE,
         }
     }
 }
@@ -969,5 +974,32 @@ mod tests {
     fn typos_are_errors() {
         assert!(toml::from_str::<Config>("[save]\nmdoe = \"ask\"\n").is_err());
         assert!(toml::from_str::<Config>("[save]\nmode = \"sometimes\"\n").is_err());
+    }
+
+    #[test]
+    fn custom_palette_and_step_tool_parse_and_validate() {
+        let c: Config = toml::from_str(
+            r##"
+[region]
+edit_tool = "step"
+
+[style]
+palette = ["#112233", "#445566", "#778899", "#aabbcc", "#ddeeff80"]
+"##,
+        )
+        .unwrap();
+        assert_eq!(c.region.edit_tool.tool(), crate::draw::Tool::Step);
+        assert_eq!(c.style.palette[0], Color(0x11, 0x22, 0x33, 255));
+        assert_eq!(c.style.palette[4], Color(0xdd, 0xee, 0xff, 0x80));
+
+        assert!(
+            toml::from_str::<Config>("[style]\npalette = [\"#112233\", \"#445566\"]\n").is_err()
+        );
+        assert!(
+            toml::from_str::<Config>(
+                "[style]\npalette = [\"bad\", \"#112233\", \"#112233\", \"#112233\", \"#112233\"]\n"
+            )
+            .is_err()
+        );
     }
 }

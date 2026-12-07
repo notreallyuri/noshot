@@ -27,3 +27,8 @@ smithay-client-toolkit = "0.21.1"
 toml = "1.2.3"
 ureq = "3"
 wl-clipboard-rs = "0.9.5"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

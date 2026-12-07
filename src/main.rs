@@ -150,6 +150,14 @@ struct Cli {
     #[arg(long, env = "NOSHOT_DIR")]
     dir: Option<PathBuf>,
 
+    /// Write the capture directly to this file (instead of `dir` / `name_format`).
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with_all = ["dir", "name_format", "ask", "no_save", "stdout"]
+    )]
+    file: Option<PathBuf>,
+
     /// strftime pattern for file names.
     #[arg(long)]
     name_format: Option<String>,
@@ -252,6 +260,7 @@ fn misplaced_flags(cli: &Cli) -> Option<String> {
             ("--no-copy", cli.no_copy),
             ("--no-save", cli.no_save),
             ("--ask", cli.ask),
+            ("--file", cli.file.is_some()),
             ("--instant", cli.instant),
             ("--edit", cli.edit),
             ("--search", cli.search),
@@ -296,6 +305,7 @@ struct Settings {
     save: bool,
     ask: bool,
     dir: PathBuf,
+    file: Option<PathBuf>,
     name_format: String,
     cursor: bool,
     instant: bool,
@@ -317,12 +327,13 @@ impl Settings {
         let default_has = |a| cfg.actions.default.contains(&a);
         Self {
             copy: default_has(Act::Copy) && !cli.no_copy,
-            save: default_has(Act::Save) && !cli.no_save,
+            save: cli.file.is_some() || (default_has(Act::Save) && !cli.no_save),
             ask: cli.ask || cfg.save.mode == SaveMode::Ask,
             dir: cli
                 .dir
                 .clone()
                 .unwrap_or_else(|| config::expand(&cfg.save.dir)),
+            file: cli.file.clone(),
             name_format: cli.name_format.clone().unwrap_or(cfg.save.name_format),
             cursor: cli.cursor || cfg.capture.cursor,
             // --edit wins over `instant` in the config: there is no editing step to draw in otherwise
@@ -485,7 +496,15 @@ fn single_instance() -> Result<Option<File>> {
 /// Draw the overlay's annotations onto the composed selection, at the scale
 /// the composition came out at.
 fn annotate(image: &mut Image, area: Rect, strokes: &[draw::Stroke], style: &config::Style) {
-    let font = paint::Font::load(&style.font, style.font_size);
+    if strokes.is_empty() {
+        return;
+    }
+    let needs_font = strokes
+        .iter()
+        .any(|s| matches!(s.tool, draw::Tool::Text | draw::Tool::Step));
+    let font = needs_font
+        .then(|| paint::Font::load(&style.font, style.font_size))
+        .flatten();
     let scale = image.width as f64 / area.w.max(1) as f64;
     let (width, height) = (image.width as usize, image.height as usize);
     let mut canvas = paint::Canvas {
@@ -502,6 +521,7 @@ fn annotate(image: &mut Image, area: Rect, strokes: &[draw::Stroke], style: &con
         scale,
         area,
         font.as_ref(),
+        &style.palette,
     );
 }
 
@@ -575,9 +595,8 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
     drop(session);
     drop(lock);
 
-    let png = image.to_png()?;
-
     if cli.stdout {
+        let png = image.to_png()?;
         let mut out = std::io::stdout().lock();
         out.write_all(&png)?;
         out.flush()?;
@@ -589,11 +608,12 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
         Action::Default if s.ocr => Action::Text,
         a => a,
     };
-    if action == Action::Search {
-        return search(&png, s).map(|()| true);
-    }
     if action == Action::Text {
         return text(&image, s).map(|()| true);
+    }
+    if action == Action::Search {
+        let png = image.to_png()?;
+        return search(&png, s).map(|()| true);
     }
 
     // a button picked in the overlay does exactly that, whatever the default is
@@ -603,6 +623,10 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
         Action::Default => (s.copy, s.save),
         Action::Search | Action::Text => unreachable!("handled above"),
     };
+    if !want_copy && !want_save {
+        return Ok(true);
+    }
+    let png = image.to_png()?;
 
     // copy first: it's instant, and the save dialog may sit open a while
     let copied = want_copy
@@ -617,10 +641,11 @@ fn run(cli: &Cli, s: &Settings) -> Result<bool> {
             }
         };
 
-    let saved = match (want_save, s.ask) {
-        (false, _) => None,
-        (true, false) => Some(output::save(&png, &s.dir, &s.name_format)?),
-        (true, true) => output::save_as(&png, &s.dir, &s.name_format)?,
+    let saved = match (want_save, &s.file, s.ask) {
+        (false, _, _) => None,
+        (true, Some(path), _) => Some(output::save_to(&png, path)?),
+        (true, None, false) => Some(output::save(&png, &s.dir, &s.name_format)?),
+        (true, None, true) => output::save_as(&png, &s.dir, &s.name_format)?,
     };
 
     match (&saved, copied) {
@@ -759,5 +784,23 @@ mod tests {
         assert!(p.contains("--audio, --fps"), "{p}");
         // screenshot-only flags are rejected as for any recording command
         assert!(problem(&["replay", "--no-save"]).is_some());
+    }
+
+    #[test]
+    fn file_flag_conflicts_and_is_screenshot_only() {
+        for flag in [
+            &["--dir", "/tmp"][..],
+            &["--name-format", "x"],
+            &["--ask"],
+            &["--no-save"],
+            &["--stdout"],
+        ] {
+            let mut args = vec!["screen", "--file", "/tmp/a.png"];
+            args.extend(flag);
+            assert!(parse(&args).is_err(), "{flag:?}");
+        }
+        let p = problem(&["record", "--file", "/tmp/a.png"]).unwrap();
+        assert!(p.contains("--file"), "{p}");
+        assert!(problem(&["screen", "--file", "/tmp/a.png"]).is_none());
     }
 }

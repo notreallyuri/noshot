@@ -21,34 +21,37 @@ them. This binary is now the only `noshot` on `$PATH`.
   coordinates; each overlay maps them to its own physical pixels
   (`Shot::scale()`). Mixed-scale selections compose at the highest scale.
 - **Modules:**
-  - `ui.rs` — the selection editor, pure logic (no Wayland): drag / move /
-    resize / handles / keys / double-click, and where the size label and the
-    Copy·Save·Search·Text·Cancel bar go. Unit-tested; put interaction changes here first.
+  - `ui/` — the selection editor, pure logic (no Wayland): drag / move /
+    resize / handles / keys / double-click, and where the size label, toolbar,
+    size pill and Copy·Save·Search·Text·Cancel bar go. Unit-tested; put interaction changes here first.
   - `draw.rs` — annotation tools (`P` pen, `A` arrow, `R` rectangle, `E` ellipse,
-    `V` triangle, `T` text, `M` marker, `B` pixelate; `1`–`5` colours; `Ctrl+Z` / `Ctrl+Shift+Z` undo and
+    `V` triangle, `T` text, `N` numbered step, `M` marker, `B` pixelate; `[`/`]` or scroll wheel
+    steps size `0.5×`..`3.2×`; `1`–`5` colours from `[style] palette`; `Ctrl+Z` / `Ctrl+Shift+Z` undo and
     redo; Esc or the tool's key again leaves the tool). Strokes are in global
     logical coordinates and `draw::render` paints them both on each overlay
-    (clipped to the selection) and onto the composed result (`main::annotate`).
+    (clipped to the selection) and onto the composed result (`main::annotate`, which only loads the font if strokes use `Text` or `Step`).
     Shift while dragging a rectangle / ellipse / triangle makes it square / circle /
     equilateral; applied when the point is recorded (`Stroke::extend_with`, the editor
     tracks Shift via `Editor::set_mods`), so stored strokes are already constrained.
     **Text:** a click with the Text tool starts a pending text (`Editor::typing`, shown as
-    `Layout::live` with a caret; `Stroke::text`, 22 px, halo for legibility). While typing
-    wayland asks `editor.typing()` and sends `Key::Char` (from the event's utf8) /
-    `Backspace` instead of tool/colour keys; Shift+Enter = newline, Enter / Esc / a click
+    `Layout::live` with a caret; `Stroke::text`, 22 px * size, halo for legibility). While typing
+    wayland asks `editor.typing()` and sends `Key::Char` (from the event's utf8),
+    `Backspace`/`Delete`/`Home`/`End`/arrows (`Ctrl+` for word motion/deletion), or `Ctrl+[`/`]`;
+    dragging the text box moves its anchor (`Drag::MoveText`); Shift+Enter = newline, Enter / Esc / a click
     elsewhere / switching tool / Copy·Save·Search·Text commit it (empty = dropped, no undo
-    step); Ctrl+Z drops the pending text only; arrows do nothing; only the toolbar recolours
-    it. `draw::render` takes the `Font` and the live stroke (only the live text has a caret).
+    step); Ctrl+Z drops the pending text only; the toolbar recolours it. `draw::render` takes the `Font`,
+    `palette`, and the live stroke (only the live text has a caret).
     With a tool active, a drag inside *or outside* the selection draws
     (clipped); handles still resize. Pixelate averages the pixels already on
     the canvas, on a grid anchored at the global origin.
     The same actions are a clickable toolbar after the size label (`ui::Toolbar`,
-    icons in `wayland::paint_icon`); hovering a button shows a tooltip with its
+    icons in `wayland/render.rs`); hovering a button shows a tooltip with its
     shortcut. A click runs the button's key, so keys and buttons can't diverge.
-  - `wayland.rs` — screencopy, layer-shell overlays, input → `Editor`,
-    redraws only overlays whose old ∪ new layout bounds changed, cursor shapes.
+  - `wayland/` — screencopy (including rotated/flipped `wl_output::Transform` in `screencopy.rs`),
+    layer-shell overlays, input → `Editor`, per-buffer partial dirty-rect restore & `damage_buffer`
+    tracking (`render::paint_bounds` / `restore_rect`), cursor shapes.
     Runs on a calloop event loop (Wayland queue = one source); SCTK's
-    `get_keyboard_with_repeat` timer repeats held arrow keys.
+    `get_keyboard_with_repeat` timer repeats held navigation/typing keys.
   - `paint.rs` — software drawing onto the B,G,R,A frame (rounded boxes,
     circles, thick lines, triangles, pixelate, outlines, soft shadows, fontdue text).
     `Color` parses `#rrggbb[aa]`. Font comes from `fc-match` with the `[style] font` pattern.
@@ -184,8 +187,8 @@ them. This binary is now the only `noshot` on `$PATH`.
     namespace for this tool family; `~/.config/noshot` is a symlink to the old
     Lua script). `noshot.example.toml` must parse to `Config::default()` — a
     test enforces it, and `--default-config` prints it.
-    `[style]` (`theme = "noctalia"` or a palette JSON path fills the colours not written explicitly: built-in < theme < explicit keys; pure mapping in `palette_colors`, resolved in `config::load`, any error warns and keeps the defaults; `theme_mode` dark/light; colours, `panel_radius` for panel corners and `radius` for the items inside them (buttons, toggles, chips, keycaps; smaller items scale from it, 0 = square), font, shadow, handles, dim; `menu_opacity` replaces `panel`'s alpha for the recording menus only, via `Style::for_menus`) is passed to `Session::select`
-    and used by `paint_layout`; no hard-coded colours in wayland.rs.
+    `[style]` (`theme = "noctalia"` or a palette JSON path fills the colours not written explicitly: built-in < theme < explicit keys; pure mapping in `palette_colors`, resolved in `config::load`, any error warns and keeps the defaults; `theme_mode` dark/light; colours, `palette` for keys 1-5, `panel_radius` for panel corners and `radius` for the items inside them (buttons, toggles, chips, keycaps; smaller items scale from it, 0 = square), font, shadow, handles, dim; `menu_opacity` replaces `panel`'s alpha for the recording menus only, via `Style::for_menus`) is passed to `Session::select`
+    and used by `paint_layout`; no hard-coded colours in `wayland/`.
 - **Detached helpers** (hidden subcommands, re-exec of `current_exe`, own
   process group):
   - `__serve-clipboard` — Wayland clipboards are served by the process that
@@ -279,7 +282,7 @@ leaves it and it is not forced back), OCR text action (see `ocr.rs`; the `shot_o
 `region --ocr` on this binary), reverse image search (see `search.rs`; SUPER+SHIFT+A calls
 `region --search` on this binary), freeze + region editor (move, resize, handles, arrow nudge, size label,
 action bar, held arrows repeat), drawing tools (see `draw.rs`: pen, arrow, rectangle, ellipse,
-triangle, text, marker, pixelate), window snapping (hover highlights the window, a click takes it,
+triangle, text, step, marker, pixelate, plus size stepping and configurable palette), rotated monitors, `--file`, window snapping (hover highlights the window, a click takes it,
 `region.windows` turns it off), `screen` / `all`, copy / save / save-as, TOML
 config (incl. `[style]` for the overlay's look), notifications with actions. Print, SUPER+Print, CTRL+Print and
 ALT+Print (`region --instant`, in place of the Lua `window --pick`) use this
@@ -296,5 +299,3 @@ PipeWire audio routing, the live strip (`record-menu`), `replay` /
 
 Next: nothing planned. Possible later work: a built-in recording engine
 (see "Later" in `docs/recording.md`).
-
-Known gaps: rotated monitors only warn.

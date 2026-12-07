@@ -12,8 +12,7 @@ time after you select.
 
 - Region editor: drag, move, resize with handles, nudge with the arrow keys,
   and click a window to snap to it.
-- Annotations: pen, arrow, rectangle, ellipse, triangle, text, marker and pixelate, in five colours,
-  with undo and redo. A clickable toolbar shows the shortcuts.
+- Annotations: pen, arrow, rectangle, ellipse, triangle, text, numbered steps, marker and pixelate, with adjustable sizes (`[` / `]` or scroll wheel), configurable colours, undo and redo. A clickable toolbar shows the shortcuts.
 - Copy to the clipboard, save to a file, or save with a file dialog.
 - OCR: read the text in a region and copy it (PaddleOCR models, run locally;
   Latin alphabets including accents).
@@ -82,6 +81,7 @@ Useful options:
 | `--duration SECS` | `record` | Stop by itself after this much recorded time |
 | `--seconds SECS` | `replay`, `replay-save` | Buffer length, or how much to save |
 | `--dir`, `--name-format` | all | Where to save, and the strftime file name pattern |
+| `--file PATH` | screenshots | Write the PNG directly to `PATH` (skips `dir` and `name_format`) |
 | `--notify`, `--no-notify` | all | Force or silence notifications |
 | `--config FILE` | all | Read settings from another file |
 | `--default-config` | | Print a commented config with every default, then exit |
@@ -99,7 +99,11 @@ Run `noshot --help` for the full list.
 | `Ctrl+T` | Read text (OCR) |
 | Arrows | Move the selection by 1 px (`Ctrl`: 10 px) |
 | `Shift` + arrows | Resize from the bottom-right corner |
-| `P` `A` `R` `M` `B` | Pen, arrow, rectangle, marker, pixelate (press again to leave the tool) |
+| `P` `A` `R` `E` `V` `T` `N` `M` `B` | Pen, arrow, rectangle, ellipse, triangle, text, numbered step, marker, pixelate (press again to leave the tool) |
+| `[` / `]` or scroll wheel | Step active tool size (`0.5×` to `3.2×`) |
+| `Shift` + drag (`R` / `E` / `V`) | Square, circle, or equilateral triangle |
+| `Shift+Enter` (`T`) | Insert a new line while typing text (`Enter` commits) |
+| Arrows, `Home`/`End`, `Delete`, `Ctrl+Backspace`, drag (`T`) | Move caret, delete word/char, or reposition pending text |
 | `1` to `5` | Colour |
 | `Ctrl+Z`, `Ctrl+Shift+Z` (or `Ctrl+Y`) | Undo, redo |
 | Esc | Leave the tool, or cancel |

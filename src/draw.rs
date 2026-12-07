@@ -14,6 +14,7 @@ pub enum Tool {
     Ellipse,
     Triangle,
     Text,
+    Step,
     Marker,
     Pixelate,
 }
@@ -28,6 +29,7 @@ impl Tool {
             Tool::Ellipse => 'E',
             Tool::Triangle => 'V',
             Tool::Text => 'T',
+            Tool::Step => 'N',
             Tool::Marker => 'M',
             Tool::Pixelate => 'B',
         }
@@ -41,6 +43,7 @@ impl Tool {
             Tool::Ellipse => "Ellipse",
             Tool::Triangle => "Triangle",
             Tool::Text => "Text",
+            Tool::Step => "Step",
             Tool::Marker => "Marker",
             Tool::Pixelate => "Pixelate",
         }
@@ -57,12 +60,17 @@ pub const PALETTE: [Color; 5] = [
 ];
 pub const COLOR_NAMES: [&str; 5] = ["Red", "Yellow", "Green", "Blue", "White"];
 pub const DEFAULT_COLOR: usize = 0;
+/// Size multipliers stepped with `[` / `]` or the scroll wheel.
+pub const SIZES: [f64; 7] = [0.5, 0.75, 1.0, 1.35, 1.8, 2.4, 3.2];
+pub const DEFAULT_SIZE: usize = 2;
 
-/// Thicknesses in logical px.
+/// Thicknesses in logical px (at `size == 1.0`).
 const PEN_W: f64 = 3.5;
 const LINE_W: f64 = 4.0;
 const MARKER_W: f64 = 18.0;
 const MARKER_ALPHA: u8 = 105;
+/// Step badge radius in logical px (at `size == 1.0`).
+const STEP_R: f64 = 13.0;
 /// Pixelate blocks, in logical px, on a grid anchored at the global origin.
 const BLOCK: f64 = 10.0;
 /// A box or arrow shorter than this (logical px) is a stray click, not a drawing.
@@ -77,15 +85,22 @@ const EQUILATERAL: f64 = 0.866_025_403_784_438_6;
 
 /// One drawing. Pen and marker keep every sample of the drag; arrow,
 /// boxes and pixelate keep just the start and the current end; text keeps
-/// its top-left anchor and the typed `text`.
+/// its top-left anchor, typed `text` and `caret` byte offset; step keeps
+/// its centre and 1-based badge `step`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
     pub tool: Tool,
-    /// index into `PALETTE`
+    /// index into the active palette
     pub color: usize,
+    /// tool size multiplier (`SIZES`)
+    pub size: f64,
     pub points: Vec<(f64, f64)>,
     /// the typed text (Text tool only, lines split by '\n')
     pub text: String,
+    /// byte offset of the caret within `text` (always a UTF-8 char boundary)
+    pub caret: usize,
+    /// 1-based number (Step tool only)
+    pub step: u32,
 }
 
 impl Stroke {
@@ -93,9 +108,22 @@ impl Stroke {
         Self {
             tool,
             color,
+            size: 1.0,
             points: vec![at],
             text: String::new(),
+            caret: 0,
+            step: 0,
         }
+    }
+
+    pub fn with_size(mut self, size: f64) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn with_step(mut self, step: u32) -> Self {
+        self.step = step;
+        self
     }
 
     #[cfg(test)]
@@ -124,6 +152,11 @@ impl Stroke {
                     self.points.push(p);
                 }
             }
+            Tool::Step => {
+                self.points[0] = p;
+                self.points.truncate(1);
+            }
+            Tool::Text => {}
             _ => {
                 self.points.truncate(1);
                 self.points.push(p);
@@ -134,7 +167,7 @@ impl Stroke {
     /// Whether this is worth keeping once the button is released.
     pub fn is_meaningful(&self) -> bool {
         match self.tool {
-            Tool::Pen | Tool::Marker => true, // a click leaves a dot
+            Tool::Pen | Tool::Marker | Tool::Step => true, // a click leaves a dot or badge
             Tool::Text => !self.text.is_empty(),
             _ => {
                 let (a, b) = (self.points[0], *self.points.last().unwrap());
@@ -147,20 +180,194 @@ impl Stroke {
     }
 
     fn width(&self) -> f64 {
-        match self.tool {
+        let base = match self.tool {
             Tool::Pen => PEN_W,
             Tool::Marker => MARKER_W,
             _ => LINE_W,
-        }
+        };
+        base * self.size
     }
 
-    fn paint(&self) -> Color {
-        let c = PALETTE[self.color.min(PALETTE.len() - 1)];
+    fn paint(&self, palette: &[Color; 5]) -> Color {
+        let c = palette[self.color.min(palette.len() - 1)];
         if self.tool == Tool::Marker {
             Color(c.0, c.1, c.2, MARKER_ALPHA)
         } else {
             c
         }
+    }
+
+    fn clamped_caret(&self) -> usize {
+        let mut idx = self.caret.min(self.text.len());
+        while idx > 0 && !self.text.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        idx
+    }
+
+    pub fn insert_char(&mut self, c: char) {
+        let idx = self.clamped_caret();
+        self.text.insert(idx, c);
+        self.caret = idx + c.len_utf8();
+    }
+
+    pub fn backspace(&mut self) {
+        let idx = self.clamped_caret();
+        if let Some((prev, _)) = self.text[..idx].char_indices().next_back() {
+            self.text.remove(prev);
+            self.caret = prev;
+        } else {
+            self.caret = idx;
+        }
+    }
+
+    pub fn delete_forward(&mut self) {
+        let idx = self.clamped_caret();
+        if idx < self.text.len() {
+            self.text.remove(idx);
+        }
+        self.caret = idx;
+    }
+
+    pub fn delete_word_back(&mut self) {
+        let idx = self.clamped_caret();
+        if idx == 0 {
+            self.caret = 0;
+            return;
+        }
+        let before = &self.text[..idx];
+        if before.ends_with('\n') {
+            let prev = idx - 1;
+            self.text.remove(prev);
+            self.caret = prev;
+            return;
+        }
+        let mut new_pos = idx;
+        for (pos, ch) in before.char_indices().rev() {
+            if ch == '\n' || !ch.is_whitespace() {
+                break;
+            }
+            new_pos = pos;
+        }
+        for (pos, ch) in self.text[..new_pos].char_indices().rev() {
+            if ch.is_whitespace() {
+                break;
+            }
+            new_pos = pos;
+        }
+        self.text.drain(new_pos..idx);
+        self.caret = new_pos;
+    }
+
+    pub fn move_left(&mut self, word: bool) {
+        let idx = self.clamped_caret();
+        if !word {
+            self.caret = self.text[..idx]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(pos, _)| pos);
+            return;
+        }
+        let mut pos = idx;
+        for (p, ch) in self.text[..pos].char_indices().rev() {
+            if !ch.is_whitespace() {
+                break;
+            }
+            pos = p;
+        }
+        for (p, ch) in self.text[..pos].char_indices().rev() {
+            if ch.is_whitespace() {
+                break;
+            }
+            pos = p;
+        }
+        self.caret = pos;
+    }
+
+    pub fn move_right(&mut self, word: bool) {
+        let idx = self.clamped_caret();
+        if !word {
+            self.caret = self.text[idx..]
+                .chars()
+                .next()
+                .map_or(self.text.len(), |c| idx + c.len_utf8());
+            return;
+        }
+        let rest = &self.text[idx..];
+        let non_ws = rest
+            .char_indices()
+            .find(|(_, ch)| ch.is_whitespace())
+            .map_or(rest.len(), |(off, _)| off);
+        let after = &rest[non_ws..];
+        let ws = after
+            .char_indices()
+            .find(|(_, ch)| !ch.is_whitespace())
+            .map_or(after.len(), |(off, _)| off);
+        self.caret = idx + non_ws + ws;
+    }
+
+    pub fn move_home(&mut self) {
+        let idx = self.clamped_caret();
+        self.caret = self.text[..idx].rfind('\n').map_or(0, |i| i + 1);
+    }
+
+    pub fn move_end(&mut self) {
+        let idx = self.clamped_caret();
+        self.caret = self.text[idx..].find('\n').map_or(self.text.len(), |i| idx + i);
+    }
+
+    pub fn move_vertical(&mut self, down: bool) {
+        let idx = self.clamped_caret();
+        let line_starts: Vec<usize> = std::iter::once(0)
+            .chain(self.text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        let line_idx = line_starts.partition_point(|&s| s <= idx) - 1;
+        let col_chars = self.text[line_starts[line_idx]..idx].chars().count();
+        if !down {
+            if line_idx == 0 {
+                self.caret = 0;
+                return;
+            }
+            let start = line_starts[line_idx - 1];
+            let end = line_starts[line_idx] - 1;
+            let offset = self.text[start..end]
+                .char_indices()
+                .nth(col_chars)
+                .map_or(end - start, |(o, _)| o);
+            self.caret = start + offset;
+        } else {
+            if line_idx + 1 >= line_starts.len() {
+                self.caret = self.text.len();
+                return;
+            }
+            let start = line_starts[line_idx + 1];
+            let end = line_starts
+                .get(line_idx + 2)
+                .map_or(self.text.len(), |&s| s - 1);
+            let offset = self.text[start..end]
+                .char_indices()
+                .nth(col_chars)
+                .map_or(end - start, |(o, _)| o);
+            self.caret = start + offset;
+        }
+    }
+
+    /// Logical bounding box `(x, y, w, h)` of a `Tool::Text` stroke.
+    pub fn text_bounds(&self, font: Option<&Font>) -> (f64, f64, f64, f64) {
+        let (x, y) = self.points[0];
+        let px = TEXT_PX * self.size;
+        let step = px * LINE_SPACING as f64;
+        let lines: Vec<&str> = self.text.split('\n').collect();
+        let max_w = lines
+            .iter()
+            .map(|l| match font {
+                Some(f) => f.measure(l, px as f32) as f64,
+                None => l.chars().count() as f64 * px * 0.55,
+            })
+            .fold(0.0_f64, f64::max);
+        let w = max_w.max(px * 0.8);
+        let h = (lines.len() - 1) as f64 * step + px * 1.15;
+        (x, y, w, h)
     }
 }
 
@@ -169,7 +376,8 @@ impl Stroke {
 /// Nothing is drawn outside `clip` (logical): the selection. Pixelate reads
 /// the pixels already on the canvas, so it also pixelates earlier strokes.
 /// `live` is the stroke being drawn, last; a text there gets a caret.
-/// Without a `font` text is skipped.
+/// Without a `font` text and step numbers are skipped.
+#[allow(clippy::too_many_arguments)]
 pub fn render<'a>(
     canvas: &mut Canvas,
     strokes: impl IntoIterator<Item = &'a Stroke>,
@@ -178,6 +386,7 @@ pub fn render<'a>(
     scale: f64,
     clip: Rect,
     font: Option<&Font>,
+    palette: &[Color; 5],
 ) {
     let to_px = |v: i32, o: f64, max: usize| {
         (((v as f64 - o) * scale).round() as i64).clamp(0, max as i64) as usize
@@ -204,7 +413,7 @@ pub fn render<'a>(
         let pts: Vec<(f32, f32)> = stroke.points.iter().map(|&p| pt(p)).collect();
         let (first, last) = (pts[0], *pts.last().unwrap());
         let w = stroke.width() as f32 * s;
-        let color = stroke.paint();
+        let color = stroke.paint(palette);
         match stroke.tool {
             Tool::Pen | Tool::Marker => canvas.polyline(&pts, w, color, c),
             Tool::Rect => {
@@ -239,7 +448,27 @@ pub fn render<'a>(
                 let Some(font) = font.filter(|_| !stroke.text.is_empty() || is_live) else {
                     continue;
                 };
-                paint_text(canvas, font, stroke, first, s, c, is_live);
+                paint_text(canvas, font, stroke, first, s, c, is_live, palette);
+            }
+            Tool::Step => {
+                let r = (STEP_R * stroke.size) as f32 * s;
+                canvas.circle_clipped(first.0, first.1, r + 1.5 * s, Color(0, 0, 0, 120), c);
+                canvas.circle_clipped(first.0, first.1, r, color, c);
+                if let Some(font) = font {
+                    let luma = 0.299 * color.0 as f32
+                        + 0.587 * color.1 as f32
+                        + 0.114 * color.2 as f32;
+                    let ink = if luma > 160.0 {
+                        Color(20, 20, 24, 255)
+                    } else {
+                        Color::WHITE
+                    };
+                    let label = stroke.step.to_string();
+                    let tpx = if label.len() > 1 { r * 0.95 } else { r * 1.15 }.max(8.0 * s);
+                    let tw = font.measure(&label, tpx);
+                    let baseline = (first.1 + font.cap_height(tpx) / 2.0).round();
+                    canvas.text_clipped(font, &label, first.0 - tw / 2.0, baseline, tpx, ink, c);
+                }
             }
             Tool::Arrow => {
                 let (dx, dy) = (last.0 - first.0, last.1 - first.1);
@@ -278,14 +507,15 @@ pub fn render<'a>(
                 // the grid is anchored at the global origin, so the overlay and
                 // the result pixelate the same blocks
                 let grid = ((-origin.0 * scale) as f32, (-origin.1 * scale) as f32);
-                canvas.pixelate(area, (BLOCK * scale) as f32, grid, c);
+                canvas.pixelate(area, (BLOCK * stroke.size * scale) as f32, grid, c);
             }
         }
     }
 }
 
 /// A text stroke at `anchor` (physical px): a dark halo under the glyphs so it
-/// reads on any background, and a caret after the last char while `caret`.
+/// reads on any background, and a caret at `stroke.caret` while `caret`.
+#[allow(clippy::too_many_arguments)]
 fn paint_text(
     canvas: &mut Canvas,
     font: &Font,
@@ -294,33 +524,35 @@ fn paint_text(
     scale: f32,
     clip: Clip,
     caret: bool,
+    palette: &[Color; 5],
 ) {
-    let px = TEXT_PX as f32 * scale;
+    let px = (TEXT_PX * stroke.size) as f32 * scale;
     let step = px * LINE_SPACING;
-    let color = stroke.paint();
+    let color = stroke.paint(palette);
     let halo = Color(0, 0, 0, 120);
     let d = scale.round().max(1.0);
     let lines: Vec<&str> = stroke.text.split('\n').collect();
     for (i, line) in lines.iter().enumerate() {
         let base = anchor.1 + i as f32 * step + font.ascent(px);
-        for (ox, oy) in [
-            (-d, 0.0),
-            (d, 0.0),
-            (0.0, -d),
-            (0.0, d),
-            (-d, -d),
-            (d, -d),
-            (-d, d),
-            (d, d),
-        ] {
-            canvas.text_clipped(font, line, anchor.0 + ox, base + oy, px, halo, clip);
-        }
-        canvas.text_clipped(font, line, anchor.0, base, px, color, clip);
+        canvas.text_halo_clipped(font, line, anchor.0, base, px, color, halo, d, clip);
     }
     if caret {
-        let last = lines.len() - 1;
-        let x = anchor.0 + font.measure(lines[last], px) + 1.0 * scale;
-        let top = anchor.1 + last as f32 * step;
+        let caret_pos = stroke.clamped_caret();
+        let (mut line_idx, mut col_byte) = (0usize, 0usize);
+        let mut offset = 0usize;
+        for (i, line) in lines.iter().enumerate() {
+            let end = offset + line.len();
+            if caret_pos <= end {
+                line_idx = i;
+                col_byte = caret_pos - offset;
+                break;
+            }
+            offset = end + 1;
+        }
+        let x = anchor.0
+            + font.measure(&lines[line_idx][..col_byte], px)
+            + if col_byte == 0 { 0.5 } else { 1.0 } * scale;
+        let top = anchor.1 + line_idx as f32 * step;
         let w = 2.0 * scale;
         let r = w / 2.0;
         let bar = [(x, top + r), (x, top + px - r)];
@@ -383,6 +615,7 @@ mod tests {
             2.0,
             Rect::new(100, 100, 10, 20),
             None,
+            &PALETTE,
         );
         let red = |x: usize, y: usize| data[(y * 40 + x) * 4 + 2];
         assert!(red(4, 20) > 200, "left edge of the box, inside the clip");
@@ -420,6 +653,7 @@ mod tests {
             1.0,
             clip,
             None,
+            &PALETTE,
         );
         render(
             &mut Canvas {
@@ -434,6 +668,7 @@ mod tests {
             1.0,
             clip,
             None,
+            &PALETTE,
         );
         for y in 25..45 {
             for x in 25..45 {
@@ -465,6 +700,7 @@ mod tests {
             1.0,
             Rect::new(0, 0, 100, 40),
             None,
+            &PALETTE,
         );
         let lit = |x: usize, y: usize| data[(y * 100 + x) * 4] > 128;
         assert!(lit(50, 20) && !lit(50, 14), "thin shaft");
@@ -480,7 +716,7 @@ mod tests {
             height: 100,
             translucent: false,
         };
-        render(&mut c, [s], None, (0.0, 0.0), 1.0, clip, font);
+        render(&mut c, [s], None, (0.0, 0.0), 1.0, clip, font, &PALETTE);
         data.chunks(4).map(|p| p[0]).collect()
     }
 
@@ -555,6 +791,7 @@ mod tests {
         };
         let mut s = Stroke::new(Tool::Text, 4, (10.0, 10.0));
         s.text = "HHHH\nHH".into();
+        s.caret = s.text.len();
         let mut data = canvas(100, 100);
         let mut c = Canvas {
             data: &mut data,
@@ -570,6 +807,7 @@ mod tests {
             1.0,
             Rect::new(0, 0, 100, 100),
             Some(&font),
+            &PALETTE,
         );
         let white = |x: usize, y: usize| data[(y * 100 + x) * 4] == 255;
         assert!(data.chunks(4).any(|p| p[0] == 255), "glyphs painted");
@@ -599,7 +837,106 @@ mod tests {
             1.0,
             Rect::new(0, 0, 100, 100),
             Some(&font),
+            &PALETTE,
         );
         assert!(data.chunks(4).any(|p| p[0] == 255));
+    }
+
+    #[test]
+    fn step_renders_clipped_with_contrasting_ink() {
+        let mut s = Stroke::new(Tool::Step, 1, (50.0, 50.0)).with_step(1);
+        s.extend((70.0, 70.0));
+        assert_eq!(s.points, vec![(70.0, 70.0)]);
+        assert!(s.is_meaningful());
+
+        // yellow (index 1) has high luma -> dark ink; red (index 0) -> white ink
+        let font = Font::load("sans", 13.0);
+        let mut data = canvas(100, 100);
+        let mut c = Canvas {
+            data: &mut data,
+            width: 100,
+            height: 100,
+            translucent: false,
+        };
+        let s1 = Stroke::new(Tool::Step, 1, (50.0, 50.0)).with_step(1);
+        render(
+            &mut c,
+            [&s1],
+            None,
+            (0.0, 0.0),
+            1.0,
+            Rect::new(0, 0, 50, 100),
+            font.as_ref(),
+            &PALETTE,
+        );
+        let px = |x: usize, y: usize| {
+            let i = (y * 100 + x) * 4;
+            (data[i], data[i + 1], data[i + 2], data[i + 3])
+        };
+        assert_eq!(px(43, 50), (10, 214, 255, 255), "yellow inside clip");
+        assert_eq!(px(55, 50), (0, 0, 0, 0), "clipped past right edge");
+        if font.is_some() {
+            // centre of digit '1' on bright yellow uses dark ink
+            let (b, g, r, _) = px(50, 50);
+            assert!(r < 200 || g < 200 || b < 100);
+        }
+    }
+
+    #[test]
+    fn size_scales_line_width_and_pixelate() {
+        let mut small = Stroke::new(Tool::Rect, 4, (20.0, 20.0)).with_size(0.5);
+        small.extend((80.0, 80.0));
+        let mut big = Stroke::new(Tool::Rect, 4, (20.0, 20.0)).with_size(2.4);
+        big.extend((80.0, 80.0));
+        let count_lit = |s: &Stroke| {
+            draw_one(s, Rect::new(0, 0, 100, 100), None)
+                .into_iter()
+                .filter(|&v| v > 128)
+                .count()
+        };
+        assert!(count_lit(&big) > count_lit(&small) * 2);
+    }
+
+    #[test]
+    fn utf8_text_editing_and_caret_navigation() {
+        let mut s = Stroke::new(Tool::Text, 0, (10.0, 10.0));
+        for ch in "olá mundo\nçã".chars() {
+            s.insert_char(ch);
+        }
+        assert_eq!(s.text, "olá mundo\nçã");
+        assert_eq!(s.caret, s.text.len());
+
+        // up to first line (column 2 -> after "ol")
+        s.move_vertical(false);
+        s.insert_char('X');
+        assert_eq!(s.text, "olXá mundo\nçã");
+
+        // move left by word across "olXá" -> start of line; word right -> "mundo"
+        s.move_right(false); // past 'á'
+        s.move_left(true);
+        assert_eq!(s.caret, 0);
+        s.move_right(true);
+        assert_eq!(&s.text[s.caret..], "mundo\nçã");
+
+        // Home / End and Delete
+        s.move_end();
+        assert_eq!(&s.text[s.caret..], "\nçã");
+        s.move_home();
+        assert_eq!(s.caret, 0);
+        s.delete_forward();
+        assert_eq!(s.text, "lXá mundo\nçã");
+
+        // Backspace & Ctrl+Backspace
+        s.move_end();
+        s.delete_word_back();
+        assert_eq!(s.text, "lXá \nçã");
+        s.backspace();
+        assert_eq!(s.text, "lXá\nçã");
+        s.move_vertical(true);
+        s.move_end();
+        s.delete_word_back();
+        assert_eq!(s.text, "lXá\n");
+        s.delete_word_back();
+        assert_eq!(s.text, "lXá");
     }
 }

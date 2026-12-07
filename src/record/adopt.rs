@@ -65,6 +65,9 @@ pub fn choose(live: Option<State>, orphan: impl FnOnce() -> Option<State>) -> Op
 
 /// Live processes whose command line is `gpu-screen-recorder … -ipc <socket> …`.
 pub fn owners(socket: &Path) -> Vec<(u32, Vec<String>)> {
+    let Some(sock) = socket.to_str() else {
+        return Vec::new();
+    };
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -81,7 +84,7 @@ pub fn owners(socket: &Path) -> Vec<(u32, Vec<String>)> {
             continue;
         };
         let args = split_cmdline(&raw);
-        if value_of(&args, "-ipc") == socket.to_str() && pid_alive(pid, COMM) {
+        if value_of(&args, "-ipc") == Some(sock) && pid_alive(pid, COMM) {
             found.push((pid, args));
         }
     }
